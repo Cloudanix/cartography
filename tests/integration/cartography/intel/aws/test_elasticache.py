@@ -59,6 +59,25 @@ def test_load_clusters(neo4j_session):
     actual_topic_arns = {n['r.arn'] for n in nodes}
     assert actual_topic_arns == expected_topic_arns
 
+    # The topic links to the real account and cluster, not to empty nodes MERGE made up
+    # for an unbound variable.
+    expected_topic_links = {
+        (cluster['NotificationConfiguration']['TopicArn'], cluster['ARN'], TEST_ACCOUNT_ID)
+        for cluster in clusters if cluster.get('NotificationConfiguration')
+    }
+    nodes = neo4j_session.run(
+        """
+        MATCH (a:AWSAccount)-[:RESOURCE]->(t:ElasticacheTopic)-[:CACHE_CLUSTER]->(c:ElasticacheCluster)
+        RETURN t.arn AS topic, c.arn AS cluster, a.id AS account
+        """,
+    )
+    assert {(n['topic'], n['cluster'], n['account']) for n in nodes} == expected_topic_links
+
+    unlabeled = neo4j_session.run(
+        "MATCH (:ElasticacheTopic)--(n) WHERE size(labels(n)) = 0 RETURN count(n) AS c",
+    ).single()['c']
+    assert unlabeled == 0
+
 
 EXPOSURE_ACCOUNT_ID = '333344445555'
 EXPOSURE_JOB_PARAMETERS = {
