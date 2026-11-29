@@ -59,6 +59,14 @@ def test_load_clusters(neo4j_session):
     actual_topic_arns = {n['r.arn'] for n in nodes}
     assert actual_topic_arns == expected_topic_arns
 
+    # AWS returns the topic status as NotificationConfiguration.TopicStatus.
+    expected_topic_statuses = {
+        (cluster['NotificationConfiguration']['TopicArn'], cluster['NotificationConfiguration']['TopicStatus'])
+        for cluster in clusters if cluster.get('NotificationConfiguration')
+    }
+    nodes = neo4j_session.run("MATCH (t:ElasticacheTopic) RETURN t.arn AS arn, t.status AS status")
+    assert {(n['arn'], n['status']) for n in nodes} == expected_topic_statuses
+
     # The topic links to the real account and cluster, not to empty nodes MERGE made up
     # for an unbound variable.
     expected_topic_links = {

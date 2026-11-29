@@ -13,7 +13,6 @@ from cartography.client.core.tx import load_graph_data
 from cartography.intel.aws.ec2.util import get_botocore_config
 from cartography.stats import get_stats_client
 from cartography.util import aws_handle_regions
-from cartography.util import merge_module_sync_metadata
 from cartography.util import run_cleanup_job
 from cartography.util import timeit
 
@@ -108,7 +107,7 @@ def load_elasticache_clusters(
         ON CREATE SET topic.firstseen = timestamp(),
             topic.arn = elasticache_cluster.NotificationConfiguration.TopicArn
         SET topic.lastupdated = $aws_update_tag,
-            topic.status = elasticache_cluster.NotificationConfiguration.Status,
+            topic.status = elasticache_cluster.NotificationConfiguration.TopicStatus,
             topic.consolelink = elasticache_cluster.topic_consolelink
 
         MERGE (topic)-[r:CACHE_CLUSTER]->(cluster)
