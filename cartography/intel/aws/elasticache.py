@@ -100,7 +100,9 @@ def load_elasticache_clusters(
         ON CREATE SET r3.firstseen = timestamp()
         SET r3.lastupdated = $aws_update_tag
 
-        WITH elasticache_cluster, owner
+        // Carry cluster and owner through every WITH: a variable dropped here is unbound in the
+        // MERGEs below, and MERGE then creates a new empty, unlabeled node instead of linking.
+        WITH elasticache_cluster, owner, cluster
         WHERE NOT elasticache_cluster.NotificationConfiguration IS NULL
         MERGE (topic:ElasticacheTopic{id: elasticache_cluster.NotificationConfiguration.TopicArn})
         ON CREATE SET topic.firstseen = timestamp(),
@@ -112,7 +114,7 @@ def load_elasticache_clusters(
         MERGE (topic)-[r:CACHE_CLUSTER]->(cluster)
         ON CREATE SET r.firstseen = timestamp()
         SET r.lastupdated = $aws_update_tag
-        WITH cluster, topic
+        WITH owner, topic
 
         MERGE (owner)-[r2:RESOURCE]->(topic)
         ON CREATE SET r2.firstseen = timestamp()
