@@ -286,10 +286,6 @@ class AppContext:
             self.aws_cartography_queue_url = self.get_value(
                 config, ["common", "cartography", "aws", "queueUrl", "in"],
             )
-        elif os.environ.get("CDX_DC") == "MC1":
-            self.aws_cartography_queue_url = self.get_value(
-                config, ["common", "cartography", "aws", "queueUrl", "mc1"],
-            )
         if os.environ.get("CDX_CLOUD_TYPE") == "AZURE":
             self.aws_cartography_queue_url = self.get_value(
                 config, ["common", "cartography", "azure", "queueUrl", "us"],
