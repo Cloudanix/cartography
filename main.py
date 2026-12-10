@@ -65,6 +65,11 @@ def gcp_cartography_worker(event, ctx):
         neo4j_config["user"] = os.environ["CDX_IN_APP_NEO4J_USER"]
         neo4j_config["pwd"] = os.environ["CDX_IN_APP_NEO4J_PWD"]
 
+    elif request_data_center == "EW1":
+        neo4j_config["uri"] = os.environ["CDX_EW1_APP_NEO4J_URI"]
+        neo4j_config["user"] = os.environ["CDX_EW1_APP_NEO4J_USER"]
+        neo4j_config["pwd"] = os.environ["CDX_EW1_APP_NEO4J_PWD"]
+
     else:
         neo4j_config["uri"] = os.environ["CDX_APP_NEO4J_URI"]
         neo4j_config["user"] = os.environ["CDX_APP_NEO4J_USER"]
