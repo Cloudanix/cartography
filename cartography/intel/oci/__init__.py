@@ -600,5 +600,6 @@ def _resolve_region(region_key: str) -> str:
         "MTY": "mx-monterrey-1",
         "BOG": "sa-bogota-1",
         "VAP": "sa-valparaiso-1",
+        "XSP": "ap-singapore-2",
     }
     return region_map.get(region_key.upper(), region_key)
