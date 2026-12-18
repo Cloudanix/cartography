@@ -31,6 +31,8 @@ from googleapiclient.discovery import Resource
 
 from cartography.intel.exposure.ports import PortSet
 from cartography.intel.exposure.ports import TCP
+from cartography.intel.gcp.compute import _match_operating_system
+from cartography.intel.gcp.compute import _numeric_os_version
 from cartography.intel.gcp.exposure_layers.network import Firewall
 from cartography.intel.gcp.exposure_layers.network import from_cidr
 from cartography.intel.gcp.exposure_layers.network import Instance
@@ -124,10 +126,6 @@ def _vm_os_from_inventory(info: Dict) -> Dict[str, str]:
     with the license-derived value. Linux keeps osInfo.version, which is finer than the license
     (rhel-9 gives 9, inventory gives 9.3): accepted, both are numeric and sort together.
     """
-    # Imported here: compute is heavy, and importing it at module load cycles through the GCP package.
-    from cartography.intel.gcp.compute import _match_operating_system
-    from cartography.intel.gcp.compute import _numeric_os_version
-
     short_name = info.get("shortName") or ""
     long_name = info.get("longName") or ""
     vm_os = _match_operating_system(f"{short_name} {long_name}")
