@@ -91,6 +91,11 @@ def process_request(context, args, retry=0):
             context.neo4j_user = os.environ["CDX_IN_APP_NEO4J_USER"]
             context.neo4j_pwd = os.environ["CDX_IN_APP_NEO4J_PWD"]
 
+        elif request_data_center == "EW1":
+            neo4j_config["uri"] = os.environ["CDX_EW1_APP_NEO4J_URI"]
+            neo4j_config["user"] = os.environ["CDX_EW1_APP_NEO4J_USER"]
+            neo4j_config["pwd"] = os.environ["CDX_EW1_APP_NEO4J_PWD"]
+
         else:
             context.neo4j_uri = os.environ["CDX_APP_NEO4J_URI"]
             context.neo4j_user = os.environ["CDX_APP_NEO4J_USER"]
