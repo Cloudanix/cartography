@@ -7,7 +7,9 @@ GCPInstance properties read by the VM auto-install dry-run checks (doc: "Auto In
     os_login_admin_granted                      platform.access  testIamPermissions compute.instances.osAdminLogin
     service_account_user_granted                platform.access  testIamPermissions iam.serviceAccounts.actAs
 
-architecture and os_login_enabled are set by the instance sync (compute.py).
+architecture and os_login_enabled are set by the instance sync (compute.py). vm_os and vm_os_version
+are set there from the boot-disk license, then overwritten here from VM Manager inventory when that
+inventory names a known OS. Same order as EC2: AMI first, SSM PlatformName second.
 
 The *_granted checks test the identity this sync runs as (config.credentials["account_email"]): the Cloudanix
 service account in the customer's project, which the dry-run and auto-install use to reach the VM. Each is
@@ -29,6 +31,8 @@ from googleapiclient.discovery import Resource
 
 from cartography.intel.exposure.ports import PortSet
 from cartography.intel.exposure.ports import TCP
+from cartography.intel.gcp.compute import _match_operating_system
+from cartography.intel.gcp.compute import _numeric_os_version
 from cartography.intel.gcp.exposure_layers.network import Firewall
 from cartography.intel.gcp.exposure_layers.network import from_cidr
 from cartography.intel.gcp.exposure_layers.network import Instance
@@ -110,13 +114,42 @@ def get_os_inventories(osconfig: Resource, project_id: str, zones: Set[str]) -> 
     return found
 
 
+def _vm_os_from_inventory(info: Dict) -> Dict[str, str]:
+    """
+    vm_os / vm_os_version from VM Manager osInfo, using the same matcher as the boot-disk license.
+
+    Returned only when a known OS is named. An empty dict leaves the license-derived values in place:
+    SET += {vm_os: null} would delete them.
+
+    Windows reads the release from longName (Windows Server 2022 -> 2022), like the boot-disk license.
+    osInfo.version there is the NT kernel (10.0.20348, and 10.0.17763 for 2019), which would not group
+    with the license-derived value. Linux keeps osInfo.version, which is finer than the license
+    (rhel-9 gives 9, inventory gives 9.3): accepted, both are numeric and sort together.
+    """
+    short_name = info.get("shortName") or ""
+    long_name = info.get("longName") or ""
+    vm_os = _match_operating_system(f"{short_name} {long_name}")
+    if not vm_os:
+        return {}
+    # Skip a version we could not parse. Writing "Unknown" would erase a version the boot-disk license already stored.
+    fields = {"vm_os": vm_os}
+    raw_version = info.get("version") or ""
+    texts = (long_name, raw_version, short_name) if vm_os == "windows" else (raw_version, long_name, short_name)
+    version = _numeric_os_version(vm_os, *texts)
+    if version != "Unknown":
+        fields["vm_os_version"] = version
+    return fields
+
+
 def os_fields(row: Dict, inventories: Dict[str, Dict]) -> Dict[str, Optional[str]]:
     info = inventories.get(str(row.get("instance_id") or "")) or inventories.get(row.get("name") or "") or {}
-    return {
+    fields: Dict[str, Optional[str]] = {
         "os_short_name": info.get("shortName"),
         "os_long_name": info.get("longName"),
         "os_version": info.get("version"),
     }
+    fields.update(_vm_os_from_inventory(info))
+    return fields
 
 
 def _iap_source(fw: Firewall) -> bool:
