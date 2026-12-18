@@ -132,6 +132,14 @@ class TestGcpVmOsDerivation:
         assert cos[0]["vmOsVersion"] == "109"
         assert cos[0]["architecture"] == "arm64"
 
+        # The 64 in arm64 is not the release.
+        cos_arm = transform_gcp_instances(
+            [_make_instance(source_image="projects/cos-cloud/global/images/cos-arm64-109-17800-0-45")],
+            MagicMock(),
+        )
+        assert cos_arm[0]["vmOs"] == "cos"
+        assert cos_arm[0]["vmOsVersion"] == "109"
+
         long_name = transform_gcp_instances([
             _make_instance(licenses=[
                 "https://www.googleapis.com/compute/v1/projects/cos-cloud/global/licenses/container-optimized-os",

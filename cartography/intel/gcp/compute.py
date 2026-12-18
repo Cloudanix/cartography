@@ -626,9 +626,9 @@ def _extract_os_version(vm_os: Optional[str], text: str) -> Optional[str]:
         token = match.group(1)
         if _plausible_version(token):
             return token
-    for match in re.finditer(r"(?<!\d)(\d{1,4})(?!\d)", lowered):
-        return match.group(1)
-    return None
+    # A digit run glued to a letter is an arch or build tag (the 64 in cos-arm64-109), not a release.
+    match = re.search(r"(?<![a-z\d])(\d{1,4})(?!\d)", lowered)
+    return match.group(1) if match else None
 
 
 def _numeric_os_version(vm_os: Optional[str], *texts: str) -> str:
