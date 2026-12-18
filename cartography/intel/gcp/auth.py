@@ -74,7 +74,7 @@ class AuthHelper:
             ]
 
             pload = {'sessionString': session_string, 'accountEmail': account_email, 'scopes': scopes}
-            resp = requests.post(token_uri, json=pload)
+            resp = requests.post(token_uri, json=pload, headers=id_token_headers(token_uri))
             if resp.status_code == requests.codes['ok']:
                 output = resp.json()
 
