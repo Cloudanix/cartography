@@ -106,10 +106,11 @@ def test_os_fields_vm_os_from_inventory():
     assert cos["vm_os_version"] == "125"
 
     windows = vm_precheck.os_fields({"instance_id": "2"}, {"2": {
-        "shortName": "windows", "longName": "Windows Server 2022 Datacenter", "version": "10.0.20348",
+        "shortName": "windows", "longName": "Microsoft Windows Server 2022 Datacenter", "version": "10.0.20348",
     }})
     assert windows["vm_os"] == "windows"
-    assert windows["vm_os_version"] == "10.0.20348"
+    # The release, as the boot-disk license gives it, not the NT kernel version.
+    assert windows["vm_os_version"] == "2022"
 
     custom = vm_precheck.os_fields({"instance_id": "3"}, {"3": {
         "shortName": "customos", "longName": "My Image", "version": "1",

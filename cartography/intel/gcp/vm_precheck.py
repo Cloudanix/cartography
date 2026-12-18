@@ -118,6 +118,11 @@ def _vm_os_from_inventory(info: Dict) -> Dict[str, str]:
 
     Returned only when a known OS is named. An empty dict leaves the license-derived values in place:
     SET += {vm_os: null} would delete them.
+
+    Windows reads the release from longName (Windows Server 2022 -> 2022), like the boot-disk license.
+    osInfo.version there is the NT kernel (10.0.20348, and 10.0.17763 for 2019), which would not group
+    with the license-derived value. Linux keeps osInfo.version, which is finer than the license
+    (rhel-9 gives 9, inventory gives 9.3): accepted, both are numeric and sort together.
     """
     # Imported here: compute is heavy, and importing it at module load cycles through the GCP package.
     from cartography.intel.gcp.compute import _match_operating_system
@@ -130,7 +135,9 @@ def _vm_os_from_inventory(info: Dict) -> Dict[str, str]:
         return {}
     # Skip a version we could not parse. Writing "Unknown" would erase a version the boot-disk license already stored.
     fields = {"vm_os": vm_os}
-    version = _numeric_os_version(vm_os, info.get("version") or "", long_name, short_name)
+    raw_version = info.get("version") or ""
+    texts = (long_name, raw_version, short_name) if vm_os == "windows" else (raw_version, long_name, short_name)
+    version = _numeric_os_version(vm_os, *texts)
     if version != "Unknown":
         fields["vm_os_version"] = version
     return fields
