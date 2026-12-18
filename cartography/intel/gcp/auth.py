@@ -1,9 +1,43 @@
 # https://google-auth.readthedocs.io/en/latest/user-guide.html#user-credentials
 # https://google-auth.readthedocs.io/en/latest/reference/google.oauth2.service_account.html#google.oauth2.service_account.Credentials
+import logging
 import uuid
+from typing import Dict
+from urllib.parse import urlparse
 
+import google.auth.transport.requests
 import requests
+from google.auth.exceptions import GoogleAuthError
 from google.oauth2 import credentials
+from google.oauth2 import id_token
+
+logger = logging.getLogger(__name__)
+
+LOCAL_HOSTS = ("localhost", "127.0.0.1")
+
+
+def id_token_headers(url: str) -> Dict[str, str]:
+    """Authorization header carrying a Google-signed ID token for ``url``.
+
+    The token service can then require authenticated callers. The token's audience is the URL itself, as
+    Cloud Run / Cloud Functions expect. The token comes from the runtime's credentials (the metadata server
+    on GCP).
+
+    :param url: the token service URL, used verbatim as the audience
+    :return: ``{"Authorization": "Bearer <id token>"}``, or ``{}`` for a local dev URL or when no ID token
+        can be fetched
+    """
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname in LOCAL_HOSTS:
+        return {}  # local dev server: no Google identity, no auth
+    try:
+        token = id_token.fetch_id_token(google.auth.transport.requests.Request(), url)
+    except GoogleAuthError as e:
+        # Fail open on the caller side: the token service enforces authentication, so a request without the
+        # header shows up there as a 403 instead of failing here.
+        logger.warning(f"could not fetch an ID token for the token service: {type(e).__name__}")
+        return {}
+    return {"Authorization": f"Bearer {token}"}
 
 
 class AuthHelper:
