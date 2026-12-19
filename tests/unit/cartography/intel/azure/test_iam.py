@@ -162,3 +162,41 @@ def test_load_roles_tx_retains_principal_type_and_emits_external_merge():
     assert len(external_calls) == 1
     assert external_calls[0].kwargs["tenant_id"] == CUSTOMER_TENANT.lower()
     assert external_calls[0].kwargs["ms_tenant_id"] == iam.AZURE_MICROSOFT_TENANT_ID
+
+
+def test_get_roles_list_keeps_data_actions():
+    # Key Vault Secrets Officer's secret access is a DataAction. as_dict() returns snake_case keys, and reading
+    # "dataActions" dropped it, so the role looked harmless.
+    from azure.mgmt.authorization.v2018_01_01_preview.models import RoleDefinition
+
+    role = RoleDefinition.deserialize({
+        "id": "/subscriptions/sub-1/providers/Microsoft.Authorization/roleDefinitions/b86a8fe4",
+        "name": "b86a8fe4",
+        "properties": {
+            "roleName": "Key Vault Secrets Officer",
+            "type": "BuiltInRole",
+            "permissions": [{
+                "actions": ["Microsoft.Authorization/*/read"],
+                "notActions": [],
+                "dataActions": ["Microsoft.KeyVault/vaults/secrets/*"],
+                "notDataActions": [],
+            }],
+        },
+    })
+    client = MagicMock()
+    client.role_definitions.list.return_value = [role]
+
+    roles = iam.get_roles_list("sub-1", client, {})
+
+    assert sorted(roles[0]["permissions"]) == [
+        "Microsoft.Authorization/*/read",
+        "Microsoft.KeyVault/vaults/secrets/*",
+    ]
+
+
+def test_role_definitions_client_uses_an_api_version_with_data_actions():
+    client = iam.get_role_definitions_client(MagicMock(), "sub-1")
+
+    assert client._get_api_version("role_definitions") == iam.ROLE_DEFINITIONS_API_VERSION
+    permission_model = client.models(iam.ROLE_DEFINITIONS_API_VERSION).Permission
+    assert "data_actions" in permission_model._attribute_map
