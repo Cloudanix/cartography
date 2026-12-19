@@ -412,9 +412,11 @@ def get_auth_creds(context, args):
 
     if context.app_env == "PRODUCTION" or context.app_env == "DEBUG":
         auth_params = {
-            "role_session_name": args.get("sessionString"),
-            "role_arn": args.get("externalRoleArn"),
-            "external_id": args.get("externalId"),
+            "customer_role_session_name": args.get("sessionString"),
+            "customer_role_arn": args.get("externalRoleArn"),
+            "customer_external_id": args.get("externalId"),
+            # Optional CDX per-customer role that assumes the customer role; absent = default role.
+            "cdx_customer_assume_role_arn": args.get("cdxCustomerAssumeRoleArn"),
         }
 
         auth_creds = auth_helper.assume_role(auth_params)
@@ -443,9 +445,11 @@ def get_logging_account_auth_creds(context, args):
 
     if context.app_env == "PRODUCTION" or context.app_env == "DEBUG":
         auth_params = {
-            "role_session_name": str(uuid.uuid4()),
-            "role_arn": logging_account.get("externalRoleArn"),
-            "external_id": logging_account.get("externalId"),
+            "customer_role_session_name": str(uuid.uuid4()),
+            "customer_role_arn": logging_account.get("externalRoleArn"),
+            "customer_external_id": logging_account.get("externalId"),
+            # Optional CDX per-customer role that assumes the customer role; absent = default role.
+            "cdx_customer_assume_role_arn": args.get("cdxCustomerAssumeRoleArn"),
         }
 
         auth_creds = auth_helper.assume_role(auth_params)
