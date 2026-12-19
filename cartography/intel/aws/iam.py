@@ -372,9 +372,11 @@ def get_external_access_roles(boto3_session: boto3.session.Session, common_job_p
             paginator = analyzer_client.get_paginator("list_findings_v2")
             for page in paginator.paginate(
                 analyzerArn=analyzers_list[0].get("arn"),
+                # ARCHIVED too: customers archive the findings for vendors they approved, and those vendor roles
+                # must stay labelled. RESOLVED means the external access is gone.
                 filter={
                     "resourceType": {"eq": ["AWS::IAM::Role"]},
-                    "status": {"eq": ["ACTIVE"]},
+                    "status": {"eq": ["ACTIVE", "ARCHIVED"]},
                 },
             ):
                 findings.extend(page.get("findings", []))
