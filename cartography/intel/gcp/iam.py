@@ -130,19 +130,34 @@ def classify_external_member(
     return None
 
 
-def _get_organization_domains(neo4j_session: neo4j.Session, common_job_parameters: Dict) -> frozenset:
-    """Return the set of domains the customer org owns, lowercased.
+def _domain_of(value: str) -> str:
+    """The lowercased domain of an email address or a bare domain name; '' when it is not domain-shaped."""
+    value = (value or "").strip().lower()
+    domain = value.rsplit("@", 1)[-1]
+    if "." not in domain or any(c.isspace() for c in domain) or "/" in domain:
+        return ""
+    return domain
 
-    Derived from GCPDomain nodes already loaded for the projects of the
-    syncing org (GCPDomain nodes are shared: every tenant's domains are in
-    the graph). An empty set means user/group/domain members are treated as
-    external (safe over-report) until verified-domain data is ingested.
+
+def _get_organization_domains(neo4j_session: neo4j.Session, common_job_parameters: Dict) -> frozenset:
+    """Return the domains the customer org owns, lowercased.
+
+    Only verified sources count:
+    * the organization's display name, which GCP sets to its primary domain (skipped for an organization Cloudanix
+      generated for projects without one);
+    * the email domains of this organization's own Workspace directory users (customerId equals the organization's
+      directory customer id).
+
+    GCPDomain nodes are not a source: load_bindings creates one for every `domain:` member, a partner's included, so
+    reading them made a partner domain internal from the second sync on. An empty set means user/group/domain members
+    are treated as external (safe over-report).
     """
     query = """
-    MATCH (:CloudanixWorkspace{id: $WORKSPACE_ID})-[:OWNER]->(:GCPOrganization{id: $GCP_ORGANIZATION_ID})
-        -[:OWNER]->(:GCPProject)-[:RESOURCE]->(d:GCPDomain)
-    WHERE d.name IS NOT NULL
-    RETURN DISTINCT d.name AS name
+    MATCH (:CloudanixWorkspace{id: $WORKSPACE_ID})-[:OWNER]->(org:GCPOrganization{id: $GCP_ORGANIZATION_ID})
+    OPTIONAL MATCH (org)-[:RESOURCE]->(u:GCPUser)
+    WHERE org.directory_customer_id IS NOT NULL AND u.customerId = org.directory_customer_id
+    RETURN org.displayname AS display_name, coalesce(org.is_cloudanix_generated, false) AS generated,
+        collect(DISTINCT u.email) AS directory_emails
     """
     try:
         rows = neo4j_session.execute_read(
@@ -151,8 +166,15 @@ def _get_organization_domains(neo4j_session: neo4j.Session, common_job_parameter
             GCP_ORGANIZATION_ID=common_job_parameters['GCP_ORGANIZATION_ID'],
         )
     except Exception:
+        logger.warning("Could not read the organization's domains; user/group members are treated as external.")
         return frozenset()
-    return frozenset(row["name"].lower() for row in rows if row.get("name"))
+    domains = set()
+    for row in rows:
+        if not row.get("generated"):
+            domains.add(_domain_of(row.get("display_name") or ""))
+        domains.update(_domain_of(email) for email in row.get("directory_emails") or [])
+    domains.discard("")
+    return frozenset(domains)
 
 
 def _get_organization_project_ids(neo4j_session: neo4j.Session, organization_id: str, workspace_id: str) -> frozenset:
