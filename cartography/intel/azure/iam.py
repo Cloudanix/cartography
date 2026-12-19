@@ -183,6 +183,16 @@ def get_authorization_client(credentials: Credentials, subscription_id: str) -> 
     return client
 
 
+# The SDK default for role definitions (2015-07-01) has no DataActions in its Permission model, so they are dropped
+# while deserializing. 2018-01-01-preview carries them; everything else in the role dict is the same.
+ROLE_DEFINITIONS_API_VERSION = "2018-01-01-preview"
+
+
+@timeit
+def get_role_definitions_client(credentials: Credentials, subscription_id: str) -> AuthorizationManagementClient:
+    return AuthorizationManagementClient(credentials, subscription_id, api_version=ROLE_DEFINITIONS_API_VERSION)
+
+
 @timeit
 def get_managed_identity_client(credentials: Credentials, subscription_id: str) -> ManagedServiceIdentityClient:
     client = ManagedServiceIdentityClient(credentials, subscription_id)
@@ -1240,7 +1250,8 @@ def get_roles_list(
             for permission in role.get("permissions", []):
                 for action in permission.get("actions", []):
                     permissions.append(action)
-                for data_action in permission.get("dataActions", []):
+                # as_dict() gives snake_case keys; "dataActions" never matched, so data actions were dropped.
+                for data_action in permission.get("data_actions") or permission.get("dataActions") or []:
                     permissions.append(data_action)
             role["permissions"] = list(set(permissions))
 
@@ -1449,7 +1460,8 @@ def sync_roles(
 ) -> None:
     t0 = time.perf_counter()
     client = get_authorization_client(credentials.arm_credentials, credentials.subscription_id)
-    roles_list = get_roles_list(credentials.subscription_id, client, common_job_parameters)
+    role_definitions_client = get_role_definitions_client(credentials.arm_credentials, credentials.subscription_id)
+    roles_list = get_roles_list(credentials.subscription_id, role_definitions_client, common_job_parameters)
     role_assignments_list = get_role_assignments(client, common_job_parameters)
     logger.info(
         f"IAM tenant={tenant_id}: roles fetch done — {len(roles_list)} roles, "
