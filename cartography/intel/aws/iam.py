@@ -391,6 +391,32 @@ def get_external_access_roles(boto3_session: boto3.session.Session, common_job_p
         return []
 
 
+def _get_organization_account_ids(boto3_session: boto3.session.Session) -> List[str]:
+    """Account ids of the scanned account's AWS Organization, used to tell CrossAccount from ThirdParty.
+
+    ListAccounts only works from the management account or a delegated administrator. DescribeOrganization works
+    from any member account, so the management account is known even when the full list is not: without it, a
+    member account's OrganizationAccountAccessRole / Control Tower roles showed the customer's own management
+    account as an unknown third party.
+    """
+    client = boto3_session.client("organizations")
+    account_ids: List[str] = []
+    try:
+        paginator = client.get_paginator("list_accounts")
+        account_ids = [account["Id"] for page in paginator.paginate() for account in page["Accounts"]]
+    except Exception:
+        logger.debug("organizations:ListAccounts unavailable; falling back to DescribeOrganization")
+
+    try:
+        management_account_id = client.describe_organization()["Organization"]["MasterAccountId"]
+        if isinstance(management_account_id, str) and management_account_id not in account_ids:
+            account_ids.append(management_account_id)
+    except Exception:
+        logger.debug("organizations:DescribeOrganization unavailable; the account may not be in an organization")
+
+    return account_ids
+
+
 @timeit
 def transform_roles(
     boto3_session: boto3.session.Session,
@@ -400,16 +426,7 @@ def transform_roles(
 ) -> Dict:
     external_access_roles_arn_list = [d["resource"] for d in external_access_roles if "resource" in d]
 
-    try:
-        client = boto3_session.client("organizations")
-        paginator = client.get_paginator("list_accounts")
-        internal_accounts = [
-            account["Id"]
-            for page in paginator.paginate()
-            for account in page["Accounts"]
-        ]
-    except Exception:
-        internal_accounts = []
+    internal_accounts = _get_organization_account_ids(boto3_session)
 
     for role in roles:
         ExternalAccountPrincipals = []
