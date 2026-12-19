@@ -12,12 +12,15 @@ class AuthLibrary:
     def __init__(self, context):
         self.context = context
 
-    def _get_cross_account_session(self) -> Session:
-        """Assume the cross-account role using the execution role's default credentials."""
+    def _get_cross_account_session(self, cdx_customer_assume_role_arn=None) -> Session:
+        """Assume the cross-account role using the execution role's default credentials.
+
+        Uses the request's CDX role ARN when given, else the configured default.
+        """
         sts_client = boto3.client("sts", region_name="us-east-1")
         response = sts_client.assume_role(
-            RoleArn=self.context.cross_account_role_arn,
-            RoleSessionName="cdx-cross-account-session",
+            RoleArn=cdx_customer_assume_role_arn or self.context.cross_account_role_arn,
+            RoleSessionName="cdx-cross-account-session-cartography",
         )
         return Session(
             aws_access_key_id=response["Credentials"]["AccessKeyId"],
@@ -27,7 +30,10 @@ class AuthLibrary:
 
     def assume_role(self, args):
         # Use cross-account role session to assume customer role
-        session = self._get_cross_account_session()
+        cdx_customer_assume_role_arn = args.get("cdx_customer_assume_role_arn")
+        if not isinstance(cdx_customer_assume_role_arn, str):
+            cdx_customer_assume_role_arn = None
+        session = self._get_cross_account_session(cdx_customer_assume_role_arn)
 
         try:
             sts_client = session.client(
@@ -40,9 +46,9 @@ class AuthLibrary:
 
         try:
             response = sts_client.assume_role(
-                ExternalId=args["external_id"],
-                RoleArn=args["role_arn"],
-                RoleSessionName=args["role_session_name"],
+                ExternalId=args["customer_external_id"],
+                RoleArn=args["customer_role_arn"],
+                RoleSessionName=args["customer_role_session_name"],
                 DurationSeconds=3600 * 4,
             )
 
@@ -55,9 +61,9 @@ class AuthLibrary:
             # For other errors (e.g., DurationSeconds exceeds MaxSessionDuration), retry with 1 hour
             try:
                 response = sts_client.assume_role(
-                    ExternalId=args["external_id"],
-                    RoleArn=args["role_arn"],
-                    RoleSessionName=args["role_session_name"],
+                    ExternalId=args["customer_external_id"],
+                    RoleArn=args["customer_role_arn"],
+                    RoleSessionName=args["customer_role_session_name"],
                     DurationSeconds=3600,
                 )
 
