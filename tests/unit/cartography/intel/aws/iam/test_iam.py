@@ -182,3 +182,51 @@ def test_transform_policy_data_correctly_creates_lists_of_statements():
 
     # Assert that we correctly converted the statement to a list
     assert type(pol_statement_map['some-arn']['pol-name']) == list
+
+
+def _management_account_role():
+    return {
+        "Arn": "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole",
+        "AssumeRolePolicyDocument": {
+            "Statement": [{"Principal": {"AWS": ["arn:aws:iam::444444444444:root", "arn:aws:iam::333333333333:root"]}}],
+        },
+    }
+
+
+def test_transform_roles_treats_management_account_as_internal_from_a_member_account(mocker):
+    # From a member account ListAccounts is denied, but DescribeOrganization still names the management account.
+    session = mocker.Mock()
+    client = session.client.return_value
+    client.get_paginator.return_value.paginate.side_effect = Exception("AccessDeniedException")
+    client.describe_organization.return_value = {"Organization": {"MasterAccountId": "444444444444"}}
+    roles = [_management_account_role()]
+
+    result = iam.transform_roles(
+        session,
+        roles,
+        [{"resource": roles[0]["Arn"]}],
+        {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
+    )
+
+    assert [(p["account_id"], p["access_type"]) for p in result["Roles"][0]["ExternalAccountPrincipals"]] == [
+        ("444444444444", "CrossAccount"),
+        ("333333333333", "ThirdParty"),
+    ]
+
+
+def test_get_organization_account_ids_without_an_organization(mocker):
+    session = mocker.Mock()
+    client = session.client.return_value
+    client.get_paginator.return_value.paginate.side_effect = Exception("AWSOrganizationsNotInUseException")
+    client.describe_organization.side_effect = Exception("AWSOrganizationsNotInUseException")
+
+    assert iam._get_organization_account_ids(session) == []
+
+
+def test_get_organization_account_ids_does_not_duplicate_the_management_account(mocker):
+    session = mocker.Mock()
+    client = session.client.return_value
+    client.get_paginator.return_value.paginate.return_value = [{"Accounts": [{"Id": "444444444444"}]}]
+    client.describe_organization.return_value = {"Organization": {"MasterAccountId": "444444444444"}}
+
+    assert iam._get_organization_account_ids(session) == ["444444444444"]
