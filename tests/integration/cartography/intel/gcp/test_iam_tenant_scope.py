@@ -40,16 +40,31 @@ def _bind(neo4j_session, tenant, members, role='roles/viewer'):
     )
 
 
+def _set_organization_domain(neo4j_session, tenant, domain, directory_user=None):
+    # GCP names an organization after its primary domain; a Workspace directory user carries its customer id.
+    params = _params(tenant)
+    neo4j_session.run(
+        "MATCH (org:GCPOrganization{id: $org}) SET org.displayname = $domain, org.directory_customer_id = $customer",
+        org=params['GCP_ORGANIZATION_ID'], domain=domain, customer=f'C-{tenant}',
+    )
+    if directory_user:
+        neo4j_session.run(
+            "MATCH (org:GCPOrganization{id: $org}) "
+            "MERGE (org)-[:RESOURCE]->(:GCPUser:GCPPrincipal{id: $email, email: $email, customerId: $customer})",
+            org=params['GCP_ORGANIZATION_ID'], email=directory_user, customer=f'C-{tenant}',
+        )
+
+
 def test_organization_domains_are_the_syncing_orgs_only(neo4j_session):
     _seed(neo4j_session)
-    # The other customer granted its partner's domain a role; this customer's project holds its own domain.
+    _set_organization_domain(neo4j_session, TENANT, 'a-iamt.example', directory_user='carol@a-eu-iamt.example')
+    _set_organization_domain(neo4j_session, OTHER_TENANT, 'b-iamt.example', directory_user='dan@b-eu-iamt.example')
+    # The other customer granted its partner's domain a role.
     _bind(neo4j_session, OTHER_TENANT, ['domain:partner-iamt.example'])
-    neo4j_session.run(
-        "MATCH (p:GCPProject{id: $p}) MERGE (p)-[:RESOURCE]->(:GCPDomain:GCPPrincipal{id: $d, name: $d})",
-        p=_params(TENANT)['GCP_PROJECT_ID'], d='a-iamt.example',
-    )
 
-    assert iam._get_organization_domains(neo4j_session, _params(TENANT)) == frozenset({'a-iamt.example'})
+    assert iam._get_organization_domains(neo4j_session, _params(TENANT)) == frozenset(
+        {'a-iamt.example', 'a-eu-iamt.example'},
+    )
 
     # So a partner user in this customer's policy is third party, whatever other tenants granted.
     _bind(neo4j_session, TENANT, ['user:bob@partner-iamt.example', 'user:alice@a-iamt.example'])
@@ -58,6 +73,22 @@ def test_organization_domains_are_the_syncing_orgs_only(neo4j_session):
         "MATCH (:GCPRole{id: $role})-[:TRUSTS_GCP_PRINCIPAL]->(ep:GCPExternalPrincipal) RETURN ep.principal",
         role=f"{_params(TENANT)['GCP_ORGANIZATION_ID']}/roles/viewer",
     ) == {('user:bob@partner-iamt.example',)}
+
+
+def test_a_granted_partner_domain_stays_third_party_on_the_next_sync(neo4j_session):
+    # load_bindings writes a GCPDomain for every domain: member; that must not make the partner internal.
+    _seed(neo4j_session)
+    _set_organization_domain(neo4j_session, TENANT, 'a-iamt.example')
+    for _ in range(2):
+        _bind(neo4j_session, TENANT, ['domain:partner-iamt.example', 'user:bob@partner-iamt.example'])
+
+    assert iam._get_organization_domains(neo4j_session, _params(TENANT)) == frozenset({'a-iamt.example'})
+    assert _rows(
+        neo4j_session,
+        "MATCH (:GCPRole{id: $role})-[t:TRUSTS_GCP_PRINCIPAL]->(ep:GCPExternalPrincipal) "
+        "RETURN ep.principal, t.access_type",
+        role=f"{_params(TENANT)['GCP_ORGANIZATION_ID']}/roles/viewer",
+    ) >= {('domain:partner-iamt.example', 'ThirdParty'), ('user:bob@partner-iamt.example', 'ThirdParty')}
 
 
 def _service_account(tenant):
