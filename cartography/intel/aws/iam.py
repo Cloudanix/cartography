@@ -427,6 +427,92 @@ def _get_organization_accounts(boto3_session: boto3.session.Session) -> Tuple[Li
     return account_ids, management_account_id
 
 
+# Trust-policy condition keys summarized on the trust edge. sts:ExternalId is a shared secret: only whether it is
+# required is kept, never its value.
+_TRUST_EXTERNAL_ID_KEY = "sts:externalid"
+_TRUST_PRINCIPAL_ORG_ID_KEY = "aws:principalorgid"
+_TRUST_SOURCE_ACCOUNT_KEY = "aws:sourceaccount"
+
+
+def _requiring_condition_operator(operator: str) -> bool:
+    """True when the operator makes the key required: not negated, not ...IfExists, not Null, not ForAllValues."""
+    op = operator.lower()
+    if op.startswith("forallvalues:"):
+        return False
+    op = op.removeprefix("foranyvalue:")
+    return op != "null" and "not" not in op and not op.endswith("ifexists")
+
+
+def _trust_statement_requirements(condition: Any) -> Dict[str, Any]:
+    """What one trust statement's Condition requires. Values are kept only for OIDC audience and subject."""
+    requirements: Dict[str, Any] = {
+        "external_id": False, "principal_org_id": False, "source_account": False,
+        "oidc_audience": [], "oidc_subject": [], "other_keys": set(),
+    }
+    for operator, pairs in (condition if isinstance(condition, dict) else {}).items():
+        if not isinstance(pairs, dict):
+            continue
+        requiring = _requiring_condition_operator(str(operator))
+        for key, value in pairs.items():
+            normalized = str(key).lower()
+            values = [str(v) for v in (value if isinstance(value, list) else [value])]
+            if requiring and normalized == _TRUST_EXTERNAL_ID_KEY:
+                requirements["external_id"] = True
+            elif requiring and normalized == _TRUST_PRINCIPAL_ORG_ID_KEY:
+                requirements["principal_org_id"] = True
+            elif requiring and normalized == _TRUST_SOURCE_ACCOUNT_KEY:
+                requirements["source_account"] = True
+            elif requiring and normalized.endswith(":aud"):
+                requirements["oidc_audience"].extend(values)
+            elif requiring and normalized.endswith(":sub"):
+                requirements["oidc_subject"].extend(values)
+            else:
+                requirements["other_keys"].add(str(key))
+    return requirements
+
+
+def _trust_conditions_by_principal(statements: List[Dict]) -> Dict[str, Dict[str, Any]]:
+    """Per trusted principal, what the role's trust policy requires before that principal can assume it.
+
+    A requirement holds only when every Allow statement naming the principal carries it, since any one of them
+    is enough to assume the role. OIDC audience / subject lists are empty when some Allow statement doesn't
+    restrict them. trust_effect is Deny when only Deny statements name the principal; the requirement fields are
+    then None.
+    """
+    allows: Dict[str, List[Dict[str, Any]]] = {}
+    denied = set()
+    for statement in statements:
+        principal_block = statement.get("Principal")
+        if not isinstance(principal_block, dict):
+            continue
+        for _, principal in _parse_principal_entries(principal_block):
+            if statement.get("Effect", "Allow") == "Deny":
+                denied.add(principal)
+            else:
+                allows.setdefault(principal, []).append(_trust_statement_requirements(statement.get("Condition")))
+
+    conditions: Dict[str, Dict[str, Any]] = {}
+    for principal in denied - allows.keys():
+        conditions[principal] = {
+            "trust_effect": "Deny", "trust_external_id": None, "trust_principal_org_id": None,
+            "trust_source_account": None, "trust_oidc_audience": None, "trust_oidc_subject": None,
+            "trust_condition_keys": None,
+        }
+    for principal, requirements in allows.items():
+        conditions[principal] = {
+            "trust_effect": "Allow",
+            "trust_external_id": all(r["external_id"] for r in requirements),
+            "trust_principal_org_id": all(r["principal_org_id"] for r in requirements),
+            "trust_source_account": all(r["source_account"] for r in requirements),
+            "trust_oidc_audience": sorted({v for r in requirements for v in r["oidc_audience"]})
+            if all(r["oidc_audience"] for r in requirements) else [],
+            "trust_oidc_subject": sorted({v for r in requirements for v in r["oidc_subject"]})
+            if all(r["oidc_subject"] for r in requirements) else [],
+            "trust_condition_keys": sorted({k for r in requirements for k in r["other_keys"]}),
+        }
+    return conditions
+
+
 @timeit
 def transform_roles(
     boto3_session: boto3.session.Session,
@@ -441,6 +527,7 @@ def transform_roles(
     for role in roles:
         ExternalAccountPrincipals = []
         if role["Arn"] in external_access_roles_arn_list:
+            trust_conditions = _trust_conditions_by_principal(role["AssumeRolePolicyDocument"]["Statement"])
             for statement in role["AssumeRolePolicyDocument"]["Statement"]:
                 principal_entries = _parse_principal_entries(statement["Principal"])
                 for principal_type, principal in principal_entries:
@@ -471,6 +558,7 @@ def transform_roles(
                             "principal_type": principal_type,
                             "org_management_account": management_account_id is not None
                             and account_id == management_account_id,
+                            **trust_conditions.get(principal, {}),
                         },
                     )
 
@@ -785,6 +873,8 @@ def load_roles(
     # org_management_account is per tenant too: true when the principal's account manages the role's organization.
     # principal_type is the trust policy's key for the principal (AWS, Service, Federated, CanonicalUser), so
     # readers can tell services and identity providers from accounts. It rides on the edge with access_type.
+    # trust_* summarize the trust policy for that principal (effect, required ExternalId / organization / source
+    # account, OIDC audience and subject, other condition keys); see _trust_conditions_by_principal.
     ingest_external_account_principals = """
     UNWIND $DictList AS item
     MERGE (epnode:AWSExternalPrincipal{principal: item.principal})
@@ -796,10 +886,14 @@ def load_roles(
     MERGE (role)-[r:TRUSTS_AWS_PRINCIPAL]->(epnode)
     ON CREATE SET r.firstseen = timestamp()
     SET r.lastupdated = $aws_update_tag, r.access_type = item.access_type, r.principal_type = item.principal_type,
-    r.org_management_account = item.org_management_account
+    r.org_management_account = item.org_management_account,
+    r.trust_effect = item.trust_effect, r.trust_external_id = item.trust_external_id,
+    r.trust_principal_org_id = item.trust_principal_org_id, r.trust_source_account = item.trust_source_account,
+    r.trust_oidc_audience = item.trust_oidc_audience, r.trust_oidc_subject = item.trust_oidc_subject,
+    r.trust_condition_keys = item.trust_condition_keys
     """
 
-    # TODO support conditions
+    # Trust conditions are summarized only on the external-principal edge (trust_*); TODO for the other principals.
     logger.info(f"Loading {len(roles)} IAM roles to the graph.")
     role_rows = [
         {
@@ -834,6 +928,13 @@ def load_roles(
             "account_id": external_principal.get("account_id"),
             "org_management_account": external_principal.get("org_management_account", False),
             "principal_type": external_principal.get("principal_type"),
+            "trust_effect": external_principal.get("trust_effect"),
+            "trust_external_id": external_principal.get("trust_external_id"),
+            "trust_principal_org_id": external_principal.get("trust_principal_org_id"),
+            "trust_source_account": external_principal.get("trust_source_account"),
+            "trust_oidc_audience": external_principal.get("trust_oidc_audience"),
+            "trust_oidc_subject": external_principal.get("trust_oidc_subject"),
+            "trust_condition_keys": external_principal.get("trust_condition_keys"),
             "role_arn": role["Arn"],
         }
         for role in roles

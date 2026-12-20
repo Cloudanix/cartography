@@ -103,11 +103,15 @@ class TestLoadRoles:
 
         assert "AWSExternalPrincipal" in external_call.args[1]
         assert "r.principal_type = item.principal_type" in external_call.args[1]
+        assert "r.trust_external_id = item.trust_external_id" in external_call.args[1]
         assert external_call.kwargs["DictList"] == [
             {
                 "principal": "arn:aws:iam::9999:root", "access_type": "cross-account",
                 "account_id": "9999", "principal_type": "AWS", "org_management_account": False,
                 "role_arn": ROLE["Arn"],
+                "trust_effect": None, "trust_external_id": None, "trust_principal_org_id": None,
+                "trust_source_account": None, "trust_oidc_audience": None, "trust_oidc_subject": None,
+                "trust_condition_keys": None,
             },
         ] * 2
         assert "r.org_management_account = item.org_management_account" in external_call.args[1]
