@@ -130,6 +130,20 @@ class TestLoadRoles:
         iam.load_roles(session, [], TEST_ACCOUNT_ID, TEST_UPDATE_TAG)
         session.execute_write.assert_not_called()
 
+    def test_scalar_wildcard_principal_is_loaded_as_aws_wildcard(self):
+        # "Principal": "*" is IAM shorthand for {"AWS": "*"}; it used to raise TypeError and stop the batch.
+        wildcard_role = {
+            **ROLE, "Arn": "arn:aws:iam::1234:role/open-role", "ExternalAccountPrincipals": [],
+            "AssumeRolePolicyDocument": {"Statement": [{"Effect": "Allow", "Principal": "*"}]},
+        }
+        session = MagicMock()
+
+        iam.load_roles(session, [ROLE, wildcard_role], TEST_ACCOUNT_ID, TEST_UPDATE_TAG)
+
+        trust_rows = session.execute_write.call_args_list[2].kwargs["DictList"]
+        assert {"spn_arn": "*", "spn_type": "AWS", "role_arn": wildcard_role["Arn"]} in trust_rows
+        assert len([row for row in trust_rows if row["role_arn"] == ROLE["Arn"]]) == 2
+
 
 class TestLoadGroups:
     def test_single_batched_write(self):

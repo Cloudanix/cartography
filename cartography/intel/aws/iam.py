@@ -432,6 +432,8 @@ def _get_organization_accounts(boto3_session: boto3.session.Session) -> Tuple[Li
 _TRUST_EXTERNAL_ID_KEY = "sts:externalid"
 _TRUST_PRINCIPAL_ORG_ID_KEY = "aws:principalorgid"
 _TRUST_SOURCE_ACCOUNT_KEY = "aws:sourceaccount"
+# The actions that assume a role; a trust statement for any other action (sts:TagSession, ...) is not a way in.
+_TRUST_ASSUME_ACTIONS = ("sts:assumerole", "sts:assumerolewithwebidentity", "sts:assumerolewithsaml")
 
 
 def _requiring_condition_operator(operator: str) -> bool:
@@ -443,8 +445,40 @@ def _requiring_condition_operator(operator: str) -> bool:
     return op != "null" and "not" not in op and not op.endswith("ifexists")
 
 
-def _trust_statement_requirements(condition: Any) -> Dict[str, Any]:
-    """What one trust statement's Condition requires. Values are kept only for OIDC audience and subject."""
+def _action_pattern_matches(pattern: Any, action: str) -> bool:
+    """IAM action match: case-insensitive, whole name, `*` and `?` wildcards."""
+    regex = re.escape(str(pattern).lower()).replace(r"\*", ".*").replace(r"\?", ".")
+    return re.fullmatch(regex, action) is not None
+
+
+def _trust_statement_assumes_role(statement: Dict) -> bool:
+    """True when the statement covers an assume action. A statement with neither Action nor NotAction counts, so a
+    malformed one can only make the summary less protective, never more."""
+    if "Action" in statement:
+        patterns = statement["Action"] if isinstance(statement["Action"], list) else [statement["Action"]]
+        return any(_action_pattern_matches(p, a) for p in patterns for a in _TRUST_ASSUME_ACTIONS)
+    if "NotAction" in statement:
+        patterns = statement["NotAction"] if isinstance(statement["NotAction"], list) else [statement["NotAction"]]
+        return any(not any(_action_pattern_matches(p, a) for p in patterns) for a in _TRUST_ASSUME_ACTIONS)
+    return True
+
+
+def _oidc_issuer(principal_type: Any, principal: Any) -> str:
+    """The OIDC issuer a Federated principal stands for, lowercased ('' for SAML and non-federated principals).
+
+    An OIDC provider ARN ends in oidc-provider/<issuer>; a bare host (accounts.google.com) is the issuer itself.
+    """
+    if str(principal_type) != "Federated":
+        return ""
+    value = str(principal).lower()
+    if ":saml-provider/" in value:
+        return ""
+    return value.split(":oidc-provider/", 1)[1] if ":oidc-provider/" in value else value
+
+
+def _trust_statement_requirements(condition: Any, oidc_issuer: str = "") -> Dict[str, Any]:
+    """What one trust statement's Condition requires of one principal. Values are kept only for that principal's
+    OIDC audience and subject (<issuer>:aud / <issuer>:sub); condition key names are case-insensitive in IAM."""
     requirements: Dict[str, Any] = {
         "external_id": False, "principal_org_id": False, "source_account": False,
         "oidc_audience": [], "oidc_subject": [], "other_keys": set(),
@@ -462,9 +496,9 @@ def _trust_statement_requirements(condition: Any) -> Dict[str, Any]:
                 requirements["principal_org_id"] = True
             elif requiring and normalized == _TRUST_SOURCE_ACCOUNT_KEY:
                 requirements["source_account"] = True
-            elif requiring and normalized.endswith(":aud"):
+            elif requiring and oidc_issuer and normalized == oidc_issuer + ":aud":
                 requirements["oidc_audience"].extend(values)
-            elif requiring and normalized.endswith(":sub"):
+            elif requiring and oidc_issuer and normalized == oidc_issuer + ":sub":
                 requirements["oidc_subject"].extend(values)
             else:
                 requirements["other_keys"].add(str(key))
@@ -474,22 +508,24 @@ def _trust_statement_requirements(condition: Any) -> Dict[str, Any]:
 def _trust_conditions_by_principal(statements: List[Dict]) -> Dict[str, Dict[str, Any]]:
     """Per trusted principal, what the role's trust policy requires before that principal can assume it.
 
-    A requirement holds only when every Allow statement naming the principal carries it, since any one of them
-    is enough to assume the role. OIDC audience / subject lists are empty when some Allow statement doesn't
-    restrict them. trust_effect is Deny when only Deny statements name the principal; the requirement fields are
-    then None.
+    Only statements for an assume action count (see _trust_statement_assumes_role); a principal named by no such
+    statement gets no entry, so its trust fields stay unknown. A requirement holds only when every Allow statement
+    naming the principal carries it, since any one of them is enough to assume the role. OIDC audience / subject
+    lists are empty when some Allow statement doesn't restrict them. trust_effect is Deny when only Deny statements
+    name the principal; the requirement fields are then None.
     """
     allows: Dict[str, List[Dict[str, Any]]] = {}
     denied = set()
     for statement in statements:
-        principal_block = statement.get("Principal")
-        if not isinstance(principal_block, dict):
+        if "Principal" not in statement or not _trust_statement_assumes_role(statement):
             continue
-        for _, principal in _parse_principal_entries(principal_block):
+        for principal_type, principal in _parse_principal_entries(statement["Principal"]):
             if statement.get("Effect", "Allow") == "Deny":
                 denied.add(principal)
             else:
-                allows.setdefault(principal, []).append(_trust_statement_requirements(statement.get("Condition")))
+                allows.setdefault(principal, []).append(
+                    _trust_statement_requirements(statement.get("Condition"), _oidc_issuer(principal_type, principal)),
+                )
 
     conditions: Dict[str, Dict[str, Any]] = {}
     for principal in denied - allows.keys():
@@ -812,11 +848,14 @@ def load_groups(
     )
 
 
-def _parse_principal_entries(principal: Dict) -> List[Tuple[Any, Any]]:
+def _parse_principal_entries(principal: Dict | str) -> List[Tuple[Any, Any]]:
     """
     Returns a list of tuples of the form (principal_type, principal_value)
     e.g. [('AWS', 'example-role-name'), ('Service', 'example-service')]
     """
+    # IAM allows the scalar form "Principal": "*", which means the same as {"AWS": "*"}.
+    if isinstance(principal, str):
+        principal = {"AWS": principal}
     principal_entries = []
     for principal_type in principal:
         principal_values = principal[principal_type]
