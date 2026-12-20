@@ -189,7 +189,7 @@ def test_transform_api_keys_sets_custom():
 def _domains_from(rows):
     neo4j_session = MagicMock()
     neo4j_session.execute_read.return_value = rows
-    return iam._get_organization_domains(neo4j_session, {'WORKSPACE_ID': 'ws', 'GCP_ORGANIZATION_ID': 'org'})
+    return iam._get_organization_domains(neo4j_session, 'p1', {'WORKSPACE_ID': 'ws', 'GCP_ORGANIZATION_ID': 'org'})
 
 
 def test_organization_domains_come_from_display_name_and_directory_users():
@@ -218,8 +218,9 @@ def test_organization_domains_read_failure_treats_members_as_external():
     neo4j_session = MagicMock()
     neo4j_session.execute_read.side_effect = Exception("ServiceUnavailable")
 
-    assert iam._get_organization_domains(neo4j_session, {'WORKSPACE_ID': 'ws', 'GCP_ORGANIZATION_ID': 'org'}) \
-        == frozenset()
+    assert iam._get_organization_domains(
+        neo4j_session, 'p1', {'WORKSPACE_ID': 'ws', 'GCP_ORGANIZATION_ID': 'org'},
+    ) == frozenset()
 
 
 def test_partner_user_stays_third_party_when_the_customer_also_granted_the_partner_domain():
@@ -233,3 +234,28 @@ def test_partner_user_stays_third_party_when_the_customer_also_granted_the_partn
     assert iam.classify_external_member('domain:partner.com', 'p1', organization_domains)['access_type'] \
         == 'ThirdParty'
     assert iam.classify_external_member('user:alice@customer.com', 'p1', organization_domains) is None
+
+
+def test_organization_domains_are_unknown_without_an_owning_organization():
+    # No owned organization above the project: nobody is internal.
+    assert _domains_from([]) == frozenset()
+
+
+def test_organization_domains_are_unknown_when_two_organizations_claim_the_project():
+    rows = [
+        {'id': 'organizations/1', 'display_name': 'customer.example', 'generated': False, 'directory_emails': []},
+        {'id': 'organizations/2', 'display_name': 'partner.example', 'generated': False, 'directory_emails': []},
+    ]
+
+    assert _domains_from(rows) == frozenset()
+
+
+def test_organization_domains_query_starts_from_the_project_not_the_first_organization():
+    neo4j_session = MagicMock()
+    neo4j_session.execute_read.return_value = []
+
+    iam._get_organization_domains(neo4j_session, 'p1', {'WORKSPACE_ID': 'ws', 'GCP_ORGANIZATION_ID': 'org'})
+
+    kwargs = neo4j_session.execute_read.call_args.kwargs
+    assert kwargs['GCP_PROJECT_ID'] == 'p1'
+    assert 'GCP_ORGANIZATION_ID' not in kwargs

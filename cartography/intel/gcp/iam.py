@@ -139,8 +139,13 @@ def _domain_of(value: str) -> str:
     return domain
 
 
-def _get_organization_domains(neo4j_session: neo4j.Session, common_job_parameters: Dict) -> frozenset:
-    """Return the domains the customer org owns, lowercased.
+def _get_organization_domains(neo4j_session: neo4j.Session, project_id: str, common_job_parameters: Dict) -> frozenset:
+    """Return the domains of the organization that owns project_id, lowercased.
+
+    The owning organization is the one at the top of the project's resource hierarchy (project -> folders ->
+    organization, the RESOURCE edges crm writes from each parent), and only when this workspace owns it.
+    GCP_ORGANIZATION_ID is not used: it is the first organization the credentials can see, not necessarily this
+    project's.
 
     Only verified sources count:
     * the organization's display name, which GCP sets to its primary domain (skipped for an organization Cloudanix
@@ -150,29 +155,40 @@ def _get_organization_domains(neo4j_session: neo4j.Session, common_job_parameter
 
     GCPDomain nodes are not a source: load_bindings creates one for every `domain:` member, a partner's included, so
     reading them made a partner domain internal from the second sync on. An empty set means user/group/domain members
-    are treated as external (safe over-report).
+    are treated as external (safe over-report); that is also the answer when the owning organization is unknown.
     """
+    # Walk up from the project; GCP allows at most 10 folder levels, so 11 hops reach the organization.
     query = """
-    MATCH (:CloudanixWorkspace{id: $WORKSPACE_ID})-[:OWNER]->(org:GCPOrganization{id: $GCP_ORGANIZATION_ID})
-    OPTIONAL MATCH (org)-[:RESOURCE]->(u:GCPUser)
+    MATCH path = (:GCPProject{id: $GCP_PROJECT_ID})<-[:RESOURCE*1..11]-(org:GCPOrganization)
+    WHERE all(n IN nodes(path)[1..-1] WHERE n:GCPFolder)
+    MATCH (:CloudanixWorkspace{id: $WORKSPACE_ID})-[:OWNER]->(org)
+    WITH DISTINCT org
+    OPTIONAL MATCH (:CloudanixWorkspace{id: $WORKSPACE_ID})-[:OWNER]->(:GCPOrganization)-[:RESOURCE]->(u:GCPUser)
     WHERE org.directory_customer_id IS NOT NULL AND u.customerId = org.directory_customer_id
-    RETURN org.displayname AS display_name, coalesce(org.is_cloudanix_generated, false) AS generated,
+    RETURN org.id AS id, org.displayname AS display_name, coalesce(org.is_cloudanix_generated, false) AS generated,
         collect(DISTINCT u.email) AS directory_emails
     """
     try:
         rows = neo4j_session.execute_read(
             read_list_of_dicts_tx, query,
             WORKSPACE_ID=common_job_parameters['WORKSPACE_ID'],
-            GCP_ORGANIZATION_ID=common_job_parameters['GCP_ORGANIZATION_ID'],
+            GCP_PROJECT_ID=project_id,
         )
     except Exception:
         logger.warning("Could not read the organization's domains; user/group members are treated as external.")
         return frozenset()
+    if len(rows) != 1:
+        # No owned organization above the project, or more than one: ownership is unknown, so nobody is internal.
+        logger.warning(
+            "Owning organization of project %s is unknown (%d found); user/group members are treated as external.",
+            project_id, len(rows),
+        )
+        return frozenset()
+    row = rows[0]
     domains = set()
-    for row in rows:
-        if not row.get("generated"):
-            domains.add(_domain_of(row.get("display_name") or ""))
-        domains.update(_domain_of(email) for email in row.get("directory_emails") or [])
+    if not row.get("generated"):
+        domains.add(_domain_of(row.get("display_name") or ""))
+    domains.update(_domain_of(email) for email in row.get("directory_emails") or [])
     domains.discard("")
     return frozenset(domains)
 
@@ -837,7 +853,7 @@ def cleanup_roles(neo4j_session: neo4j.Session, common_job_parameters: Dict) -> 
 
 @timeit
 def load_bindings(neo4j_session: neo4j.Session, bindings: List[Dict], project_id: str, organization_id: str, gcp_update_tag: int, common_job_parameters: Dict) -> None:
-    organization_domains = _get_organization_domains(neo4j_session, common_job_parameters)
+    organization_domains = _get_organization_domains(neo4j_session, project_id, common_job_parameters)
     organization_projects = _get_organization_project_ids(
         neo4j_session, organization_id, common_job_parameters['WORKSPACE_ID'],
     )
