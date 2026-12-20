@@ -73,7 +73,10 @@ ROLE = {
     "Path": "/",
     "RoleLastUsed": {"LastUsedDate": "2024-03-01", "Region": "us-east-1"},
     "ExternalAccountPrincipals": [
-        {"principal": "arn:aws:iam::9999:root", "access_type": "cross-account", "account_id": "9999"},
+        {
+            "principal": "arn:aws:iam::9999:root", "access_type": "cross-account", "account_id": "9999",
+            "principal_type": "AWS",
+        },
     ],
     "AssumeRolePolicyDocument": {
         "Statement": [
@@ -99,10 +102,12 @@ class TestLoadRoles:
         assert role_call.kwargs["DictList"][0]["lastuseddate"] == "2024-03-01"
 
         assert "AWSExternalPrincipal" in external_call.args[1]
+        assert "r.principal_type = item.principal_type" in external_call.args[1]
         assert external_call.kwargs["DictList"] == [
             {
                 "principal": "arn:aws:iam::9999:root", "access_type": "cross-account",
-                "account_id": "9999", "org_management_account": False, "role_arn": ROLE["Arn"],
+                "account_id": "9999", "principal_type": "AWS", "org_management_account": False,
+                "role_arn": ROLE["Arn"],
             },
         ] * 2
         assert "r.org_management_account = item.org_management_account" in external_call.args[1]
