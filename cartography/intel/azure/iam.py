@@ -1247,13 +1247,17 @@ def get_roles_list(
             role["identity_id"] = role["id"].split("/")[-1]
             role["consolelink"] = safe_console_link(role["id"], common_job_parameters)
             permissions = []
+            data_actions = []
+            not_data_actions = []
             for permission in role.get("permissions", []):
                 for action in permission.get("actions", []):
                     permissions.append(action)
-                # as_dict() gives snake_case keys; "dataActions" never matched, so data actions were dropped.
-                for data_action in permission.get("data_actions") or permission.get("dataActions") or []:
-                    permissions.append(data_action)
+                # Kept out of the flat list: its readers match control-plane prefixes and cannot apply NotDataActions.
+                data_actions.extend(permission.get("data_actions") or [])
+                not_data_actions.extend(permission.get("not_data_actions") or [])
             role["permissions"] = list(set(permissions))
+            role["data_actions"] = sorted(set(data_actions))
+            role["not_data_actions"] = sorted(set(not_data_actions))
 
         return role_definitions_list
 
@@ -1314,6 +1318,8 @@ def _load_roles_tx(
     SET i.consolelink = coalesce(role.consolelink, i.consolelink), i.lastupdated = $update_tag,
     i.roleName = role.role_name,
     i.permissions = role.permissions,
+    i.data_actions = role.data_actions,
+    i.not_data_actions = role.not_data_actions,
     i.type = role.type,
     i.role_type = role.role_type,
     i.identity_id = role.identity_id,

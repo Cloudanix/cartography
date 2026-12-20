@@ -164,34 +164,96 @@ def test_load_roles_tx_retains_principal_type_and_emits_external_merge():
     assert external_calls[0].kwargs["ms_tenant_id"] == iam.AZURE_MICROSOFT_TENANT_ID
 
 
-def test_get_roles_list_keeps_data_actions():
-    # Key Vault Secrets Officer's secret access is a DataAction. as_dict() returns snake_case keys, and reading
-    # "dataActions" dropped it, so the role looked harmless.
+def _role_definition(role_name, actions, data_actions, not_data_actions, role_type="BuiltInRole"):
     from azure.mgmt.authorization.v2018_01_01_preview.models import RoleDefinition
 
-    role = RoleDefinition.deserialize({
-        "id": "/subscriptions/sub-1/providers/Microsoft.Authorization/roleDefinitions/b86a8fe4",
-        "name": "b86a8fe4",
+    return RoleDefinition.deserialize({
+        "id": f"/subscriptions/sub-1/providers/Microsoft.Authorization/roleDefinitions/{role_name}",
+        "name": role_name,
         "properties": {
-            "roleName": "Key Vault Secrets Officer",
-            "type": "BuiltInRole",
+            "roleName": role_name,
+            "type": role_type,
             "permissions": [{
-                "actions": ["Microsoft.Authorization/*/read"],
+                "actions": actions,
                 "notActions": [],
-                "dataActions": ["Microsoft.KeyVault/vaults/secrets/*"],
-                "notDataActions": [],
+                "dataActions": data_actions,
+                "notDataActions": not_data_actions,
             }],
         },
     })
+
+
+def _roles_by_name(*role_definitions):
     client = MagicMock()
-    client.role_definitions.list.return_value = [role]
+    client.role_definitions.list.return_value = list(role_definitions)
+    return {role["role_name"]: role for role in iam.get_roles_list("sub-1", client, {})}
 
-    roles = iam.get_roles_list("sub-1", client, {})
 
-    assert sorted(roles[0]["permissions"]) == [
-        "Microsoft.Authorization/*/read",
-        "Microsoft.KeyVault/vaults/secrets/*",
+def test_get_roles_list_keeps_data_actions_out_of_the_flat_permissions():
+    # Key Vault Secrets Officer's secret access is a DataAction. It is stored on its own property; the flat
+    # permissions list stays control-plane only, as its readers expect.
+    roles = _roles_by_name(
+        _role_definition(
+            "Key Vault Secrets Officer",
+            ["Microsoft.Authorization/*/read"],
+            ["Microsoft.KeyVault/vaults/secrets/*"],
+            [],
+        ),
+    )
+
+    role = roles["Key Vault Secrets Officer"]
+    assert role["permissions"] == ["Microsoft.Authorization/*/read"]
+    assert role["data_actions"] == ["Microsoft.KeyVault/vaults/secrets/*"]
+    assert role["not_data_actions"] == []
+
+
+def test_get_roles_list_data_only_role_has_no_flat_permissions():
+    # Blob read alone must not reach the flat list, where a Microsoft.Storage prefix match reads as role assumption.
+    roles = _roles_by_name(
+        _role_definition(
+            "Blob Reader",
+            [],
+            ["Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"],
+            [],
+        ),
+        _role_definition("Storage Contributor", ["Microsoft.Storage/*"], [], []),
+    )
+
+    assert roles["Blob Reader"]["permissions"] == []
+    assert roles["Blob Reader"]["data_actions"] == [
+        "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read",
     ]
+    assert roles["Storage Contributor"]["permissions"] == ["Microsoft.Storage/*"]
+    assert roles["Storage Contributor"]["data_actions"] == []
+
+
+def test_get_roles_list_keeps_not_data_actions_beside_the_data_actions():
+    # A custom role granting vault data except secret reads: the exclusion travels with the grant.
+    roles = _roles_by_name(
+        _role_definition(
+            "Vault Data Except Secret Reads",
+            ["Microsoft.KeyVault/vaults/read"],
+            ["Microsoft.KeyVault/vaults/*"],
+            ["Microsoft.KeyVault/vaults/secrets/getSecret/action"],
+            role_type="CustomRole",
+        ),
+    )
+
+    role = roles["Vault Data Except Secret Reads"]
+    assert role["permissions"] == ["Microsoft.KeyVault/vaults/read"]
+    assert role["data_actions"] == ["Microsoft.KeyVault/vaults/*"]
+    assert role["not_data_actions"] == ["Microsoft.KeyVault/vaults/secrets/getSecret/action"]
+
+
+def test_load_roles_tx_writes_data_actions_on_their_own_properties():
+    tx = MagicMock()
+
+    iam._load_roles_tx(tx, "tenant-1", [], [], 123, "sub-1")
+
+    ingest_role = tx.run.call_args_list[0].args[0]
+    assert "i.permissions = role.permissions," in ingest_role
+    assert "i.data_actions = role.data_actions," in ingest_role
+    assert "i.not_data_actions = role.not_data_actions," in ingest_role
 
 
 def test_role_definitions_client_uses_an_api_version_with_data_actions():
