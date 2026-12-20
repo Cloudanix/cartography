@@ -230,3 +230,40 @@ def test_get_organization_account_ids_does_not_duplicate_the_management_account(
     client.describe_organization.return_value = {"Organization": {"MasterAccountId": "444444444444"}}
 
     assert iam._get_organization_account_ids(session) == ["444444444444"]
+
+
+def test_get_organization_account_ids_when_the_client_cannot_be_built(mocker):
+    session = mocker.Mock()
+    session.client.side_effect = Exception("EndpointConnectionError")
+    warning = mocker.patch.object(iam.logger, "warning")
+
+    assert iam._get_organization_account_ids(session) == []
+    warning.assert_called_once()
+
+
+def test_transform_roles_falls_back_to_internal_accounts_when_the_client_cannot_be_built(mocker):
+    # A client() failure must not stop the role batch; AWS_INTERNAL_ACCOUNTS still marks accounts internal.
+    session = mocker.Mock()
+    session.client.side_effect = Exception("EndpointConnectionError")
+    roles = [_management_account_role()]
+
+    result = iam.transform_roles(
+        session,
+        roles,
+        [{"resource": roles[0]["Arn"]}],
+        {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": ["444444444444"]},
+    )
+
+    assert [(p["account_id"], p["access_type"]) for p in result["Roles"][0]["ExternalAccountPrincipals"]] == [
+        ("444444444444", "CrossAccount"),
+        ("333333333333", "ThirdParty"),
+    ]
+
+
+def test_get_organization_account_ids_keeps_the_list_when_describe_fails(mocker):
+    session = mocker.Mock()
+    client = session.client.return_value
+    client.get_paginator.return_value.paginate.return_value = [{"Accounts": [{"Id": "444444444444"}]}]
+    client.describe_organization.side_effect = Exception("AccessDeniedException")
+
+    assert iam._get_organization_account_ids(session) == ["444444444444"]

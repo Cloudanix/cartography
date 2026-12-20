@@ -399,7 +399,13 @@ def _get_organization_account_ids(boto3_session: boto3.session.Session) -> List[
     member account's OrganizationAccountAccessRole / Control Tower roles showed the customer's own management
     account as an unknown third party.
     """
-    client = boto3_session.client("organizations")
+    try:
+        client = boto3_session.client("organizations")
+    except Exception:
+        # Without a client only AWS_INTERNAL_ACCOUNTS marks accounts internal; the role batch still runs.
+        logger.warning("organizations client unavailable; organization accounts will not be treated as internal")
+        return []
+
     account_ids: List[str] = []
     try:
         paginator = client.get_paginator("list_accounts")
