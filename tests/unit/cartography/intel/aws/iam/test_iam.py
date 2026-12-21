@@ -118,6 +118,15 @@ def test_get_external_access_roles_reads_active_and_archived_findings(mocker):
     )
 
 
+# What _trust_conditions_by_principal gives a principal named by one Allow statement with no Condition.
+NO_TRUST_CONDITIONS = {
+    "trust_effect": "Allow", "trust_external_id": False, "trust_principal_org_id": False,
+    "trust_source_account": False, "trust_oidc_audience": [], "trust_oidc_subject": [], "trust_condition_keys": [],
+}
+VENDOR = "arn:aws:iam::999999999901:root"
+GITHUB = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
+
+
 def test_transform_roles_paginates_organization_accounts(mocker):
     session = mocker.Mock()
     paginator = session.client.return_value.get_paginator.return_value
@@ -157,6 +166,7 @@ def test_transform_roles_paginates_organization_accounts(mocker):
             "principal": "arn:aws:iam::222222222222:root",
             "org_management_account": False,
             "principal_type": "AWS",
+            **NO_TRUST_CONDITIONS,
         },
         {
             "access_type": "ThirdParty",
@@ -164,6 +174,7 @@ def test_transform_roles_paginates_organization_accounts(mocker):
             "principal": "arn:aws:iam::333333333333:root",
             "org_management_account": False,
             "principal_type": "AWS",
+            **NO_TRUST_CONDITIONS,
         },
     ]
     session.client.return_value.get_paginator.assert_called_once_with("list_accounts")
@@ -337,3 +348,250 @@ def test_get_organization_accounts_keeps_the_list_when_describe_fails(mocker):
     client.describe_organization.side_effect = Exception("AccessDeniedException")
 
     assert iam._get_organization_accounts(session) == (["444444444444"], None)
+
+
+def test_trust_conditions_report_external_id_without_its_value():
+    statements = [{
+        "Effect": "Allow", "Principal": {"AWS": VENDOR},
+        "Condition": {"StringEquals": {"sts:ExternalId": "s3cr3t-value", "aws:PrincipalOrgID": "o-abc"}},
+    }]
+
+    conditions = iam._trust_conditions_by_principal(statements)
+
+    assert conditions[VENDOR]["trust_effect"] == "Allow"
+    assert conditions[VENDOR]["trust_external_id"] is True
+    assert conditions[VENDOR]["trust_principal_org_id"] is True
+    assert conditions[VENDOR]["trust_source_account"] is False
+    assert conditions[VENDOR]["trust_condition_keys"] == []
+    assert "s3cr3t-value" not in repr(conditions)
+    assert "o-abc" not in repr(conditions)
+
+
+def test_trust_requirement_holds_only_when_every_allow_statement_has_it():
+    statements = [
+        {"Effect": "Allow", "Principal": {"AWS": VENDOR}, "Condition": {"StringEquals": {"sts:ExternalId": "x"}}},
+        {"Effect": "Allow", "Principal": {"AWS": [VENDOR]}},
+    ]
+
+    assert iam._trust_conditions_by_principal(statements)[VENDOR]["trust_external_id"] is False
+
+
+def test_trust_condition_that_does_not_require_the_key_is_listed_as_other():
+    statements = [{
+        "Effect": "Allow", "Principal": {"AWS": VENDOR},
+        "Condition": {"StringEqualsIfExists": {"sts:ExternalId": "x"}, "StringNotEquals": {"aws:SourceAccount": "1"}},
+    }]
+
+    conditions = iam._trust_conditions_by_principal(statements)[VENDOR]
+
+    assert conditions["trust_external_id"] is False
+    assert conditions["trust_source_account"] is False
+    assert conditions["trust_condition_keys"] == ["aws:SourceAccount", "sts:ExternalId"]
+
+
+def test_trust_conditions_keep_oidc_audience_and_subject():
+    statements = [{
+        "Effect": "Allow", "Principal": {"Federated": GITHUB},
+        "Condition": {
+            "StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
+            "StringLike": {"token.actions.githubusercontent.com:sub": ["repo:acme/app:*", "repo:acme/web:*"]},
+        },
+    }]
+
+    conditions = iam._trust_conditions_by_principal(statements)[GITHUB]
+
+    assert conditions["trust_oidc_audience"] == ["sts.amazonaws.com"]
+    assert conditions["trust_oidc_subject"] == ["repo:acme/app:*", "repo:acme/web:*"]
+
+
+def test_principal_named_only_by_deny_statements_has_deny_effect():
+    statements = [
+        {"Effect": "Deny", "Principal": {"AWS": VENDOR}, "Condition": {"StringEquals": {"sts:ExternalId": "x"}}},
+    ]
+
+    conditions = iam._trust_conditions_by_principal(statements)[VENDOR]
+
+    assert conditions["trust_effect"] == "Deny"
+    assert conditions["trust_external_id"] is None
+
+
+def test_transform_roles_puts_trust_conditions_on_each_entry(mocker):
+    session = mocker.Mock()
+    session.client.return_value.get_paginator.return_value.paginate.return_value = []
+    roles = [{
+        "Arn": "arn:aws:iam::000000000000:role/vendor",
+        "AssumeRolePolicyDocument": {
+            "Statement": [{
+                "Effect": "Allow", "Principal": {"AWS": VENDOR},
+                "Condition": {"StringEquals": {"sts:ExternalId": "s3cr3t-value"}},
+            }],
+        },
+    }]
+
+    result = iam.transform_roles(
+        session, roles, [{"resource": roles[0]["Arn"]}],
+        {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
+    )
+
+    [entry] = result["Roles"][0]["ExternalAccountPrincipals"]
+    assert (entry["access_type"], entry["trust_effect"], entry["trust_external_id"]) == ("ThirdParty", "Allow", True)
+    assert "s3cr3t-value" not in repr(entry)
+
+
+def _transform_trust(mocker, statements_by_role):
+    # Every role is in an Access Analyzer finding, so each one's trusted principals are summarized.
+    session = mocker.Mock()
+    session.client.return_value.get_paginator.return_value.paginate.return_value = []
+    roles = [
+        {"Arn": "arn:aws:iam::000000000000:role/" + name, "AssumeRolePolicyDocument": {"Statement": statements}}
+        for name, statements in statements_by_role.items()
+    ]
+    result = iam.transform_roles(
+        session, roles, [{"resource": role["Arn"]} for role in roles],
+        {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
+    )
+    return {role["Arn"].rsplit("/", 1)[1]: role["ExternalAccountPrincipals"] for role in result["Roles"]}
+
+
+def test_transform_roles_handles_scalar_and_aws_wildcard_principals_beside_an_ordinary_role(mocker):
+    entries = _transform_trust(mocker, {
+        "scalar": [{
+            "Effect": "Allow", "Action": "sts:AssumeRole", "Principal": "*",
+            "Condition": {"StringEquals": {"aws:PrincipalOrgID": "o-abc"}},
+        }],
+        "mapping": [{
+            "Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": "*"},
+            "Condition": {"StringEquals": {"sts:ExternalId": "s3cr3t-value"}},
+        }],
+        "ordinary": [{"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": VENDOR}}],
+    })
+
+    [scalar] = entries["scalar"]
+    assert (scalar["principal"], scalar["principal_type"], scalar["access_type"]) == ("*", "AWS", "ThirdParty")
+    assert (scalar["trust_effect"], scalar["trust_principal_org_id"], scalar["trust_external_id"]) == (
+        "Allow", True, False,
+    )
+    [mapping] = entries["mapping"]
+    assert (mapping["principal"], mapping["trust_external_id"]) == ("*", True)
+    assert entries["ordinary"] == [{
+        "access_type": "ThirdParty", "account_id": "999999999901", "principal": VENDOR, "principal_type": "AWS",
+        "org_management_account": False, **NO_TRUST_CONDITIONS,
+    }]
+    assert "s3cr3t-value" not in repr(entries)
+    assert "o-abc" not in repr(entries)
+
+
+def test_unconditioned_tag_session_does_not_cancel_the_external_id_on_assume_role(mocker):
+    entries = _transform_trust(mocker, {"vendor": [
+        {
+            "Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": VENDOR},
+            "Condition": {"StringEquals": {"sts:ExternalId": "x"}},
+        },
+        {"Effect": "Allow", "Action": "sts:TagSession", "Principal": {"AWS": VENDOR}},
+    ]})
+
+    # One entry per statement naming the principal, each carrying the principal's summary.
+    assert {(entry["trust_effect"], entry["trust_external_id"]) for entry in entries["vendor"]} == {("Allow", True)}
+
+
+def test_tag_session_allow_does_not_turn_a_denied_assumption_into_allow(mocker):
+    entries = _transform_trust(mocker, {"vendor": [
+        {"Effect": "Allow", "Action": "sts:TagSession", "Principal": {"AWS": VENDOR}},
+        {"Effect": "Deny", "Action": "sts:AssumeRole", "Principal": {"AWS": VENDOR}},
+    ]})
+
+    assert {entry["trust_effect"] for entry in entries["vendor"]} == {"Deny"}
+
+
+def test_principal_named_only_for_non_assume_actions_has_unknown_trust():
+    statements = [
+        {"Effect": "Allow", "Action": ["sts:TagSession", "sts:SetSourceIdentity"], "Principal": {"AWS": VENDOR}},
+    ]
+
+    assert iam._trust_conditions_by_principal(statements) == {}
+
+
+def test_wildcard_and_not_action_statements_count_as_assumption():
+    statements = [
+        {
+            "Effect": "Allow", "Action": "sts:*", "Principal": {"AWS": VENDOR},
+            "Condition": {"StringEquals": {"sts:ExternalId": "x"}},
+        },
+        {
+            "Effect": "Allow", "NotAction": "sts:TagSession", "Principal": {"AWS": VENDOR},
+            "Condition": {"StringEquals": {"sts:ExternalId": "x"}},
+        },
+        # NotAction covering every assume action is not a way in.
+        {"Effect": "Allow", "NotAction": "sts:*", "Principal": {"AWS": VENDOR}},
+    ]
+
+    assert iam._trust_conditions_by_principal(statements)[VENDOR]["trust_external_id"] is True
+
+
+def test_tag_condition_ending_in_sub_is_not_an_oidc_subject():
+    statements = [
+        {
+            "Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": VENDOR},
+            "Condition": {"StringEquals": {"aws:PrincipalTag/team:sub": "payments"}},
+        },
+        {
+            "Effect": "Allow", "Action": "sts:AssumeRoleWithWebIdentity", "Principal": {"Federated": GITHUB},
+            "Condition": {"StringEquals": {"aws:PrincipalTag/team:sub": "payments"}},
+        },
+    ]
+
+    conditions = iam._trust_conditions_by_principal(statements)
+
+    for principal in (VENDOR, GITHUB):
+        assert conditions[principal]["trust_oidc_subject"] == []
+        assert conditions[principal]["trust_condition_keys"] == ["aws:PrincipalTag/team:sub"]
+    assert "payments" not in repr(conditions)
+
+
+def test_multi_provider_statement_attributes_each_claim_to_its_own_provider():
+    google = "accounts.google.com"
+    statements = [{
+        "Effect": "Allow", "Action": "sts:AssumeRoleWithWebIdentity", "Principal": {"Federated": [GITHUB, google]},
+        "Condition": {"StringEquals": {
+            "Token.Actions.GitHubUserContent.com:sub": "repo:acme/app:ref:refs/heads/main",
+            "accounts.google.com:aud": "1234567890.apps.googleusercontent.com",
+        }},
+    }]
+
+    conditions = iam._trust_conditions_by_principal(statements)
+
+    assert conditions[GITHUB]["trust_oidc_subject"] == ["repo:acme/app:ref:refs/heads/main"]
+    assert conditions[GITHUB]["trust_oidc_audience"] == []
+    assert conditions[GITHUB]["trust_condition_keys"] == ["accounts.google.com:aud"]
+    assert conditions[google]["trust_oidc_audience"] == ["1234567890.apps.googleusercontent.com"]
+    assert conditions[google]["trust_oidc_subject"] == []
+    assert conditions[google]["trust_condition_keys"] == ["Token.Actions.GitHubUserContent.com:sub"]
+
+
+def test_oidc_claims_match_the_full_provider_id_not_only_the_host():
+    # Two EKS clusters share a host and differ by /id/...: one cluster's subject is not the other's.
+    cluster_a = "arn:aws:iam::000000000000:oidc-provider/oidc.eks.us-east-1.amazonaws.com/id/AAAA"
+    cluster_b = "arn:aws:iam::000000000000:oidc-provider/oidc.eks.us-east-1.amazonaws.com/id/BBBB"
+    statements = [{
+        "Effect": "Allow", "Action": "sts:AssumeRoleWithWebIdentity",
+        "Principal": {"Federated": [cluster_a, cluster_b]},
+        "Condition": {"StringEquals": {"oidc.eks.us-east-1.amazonaws.com/id/AAAA:sub": "system:serviceaccount:ns:app"}},
+    }]
+
+    conditions = iam._trust_conditions_by_principal(statements)
+
+    assert conditions[cluster_a]["trust_oidc_subject"] == ["system:serviceaccount:ns:app"]
+    assert conditions[cluster_b]["trust_oidc_subject"] == []
+
+
+def test_saml_audience_stays_a_plain_condition_key():
+    saml = "arn:aws:iam::000000000000:saml-provider/Okta"
+    statements = [{
+        "Effect": "Allow", "Action": "sts:AssumeRoleWithSAML", "Principal": {"Federated": saml},
+        "Condition": {"StringEquals": {"SAML:aud": "https://signin.aws.amazon.com/saml"}},
+    }]
+
+    conditions = iam._trust_conditions_by_principal(statements)[saml]
+
+    assert conditions["trust_oidc_audience"] == []
+    assert conditions["trust_condition_keys"] == ["SAML:aud"]

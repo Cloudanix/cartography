@@ -103,11 +103,15 @@ class TestLoadRoles:
 
         assert "AWSExternalPrincipal" in external_call.args[1]
         assert "r.principal_type = item.principal_type" in external_call.args[1]
+        assert "r.trust_external_id = item.trust_external_id" in external_call.args[1]
         assert external_call.kwargs["DictList"] == [
             {
                 "principal": "arn:aws:iam::9999:root", "access_type": "cross-account",
                 "account_id": "9999", "principal_type": "AWS", "org_management_account": False,
                 "role_arn": ROLE["Arn"],
+                "trust_effect": None, "trust_external_id": None, "trust_principal_org_id": None,
+                "trust_source_account": None, "trust_oidc_audience": None, "trust_oidc_subject": None,
+                "trust_condition_keys": None,
             },
         ] * 2
         assert "r.org_management_account = item.org_management_account" in external_call.args[1]
@@ -125,6 +129,20 @@ class TestLoadRoles:
         session = MagicMock()
         iam.load_roles(session, [], TEST_ACCOUNT_ID, TEST_UPDATE_TAG)
         session.execute_write.assert_not_called()
+
+    def test_scalar_wildcard_principal_is_loaded_as_aws_wildcard(self):
+        # "Principal": "*" is IAM shorthand for {"AWS": "*"}; it used to raise TypeError and stop the batch.
+        wildcard_role = {
+            **ROLE, "Arn": "arn:aws:iam::1234:role/open-role", "ExternalAccountPrincipals": [],
+            "AssumeRolePolicyDocument": {"Statement": [{"Effect": "Allow", "Principal": "*"}]},
+        }
+        session = MagicMock()
+
+        iam.load_roles(session, [ROLE, wildcard_role], TEST_ACCOUNT_ID, TEST_UPDATE_TAG)
+
+        trust_rows = session.execute_write.call_args_list[2].kwargs["DictList"]
+        assert {"spn_arn": "*", "spn_type": "AWS", "role_arn": wildcard_role["Arn"]} in trust_rows
+        assert len([row for row in trust_rows if row["role_arn"] == ROLE["Arn"]]) == 2
 
 
 class TestLoadGroups:
