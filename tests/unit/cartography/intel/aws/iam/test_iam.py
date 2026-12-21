@@ -156,15 +156,50 @@ def test_transform_roles_paginates_organization_accounts(mocker):
             "account_id": "222222222222",
             "principal": "arn:aws:iam::222222222222:root",
             "org_management_account": False,
+            "principal_type": "AWS",
         },
         {
             "access_type": "ThirdParty",
             "account_id": "333333333333",
             "principal": "arn:aws:iam::333333333333:root",
             "org_management_account": False,
+            "principal_type": "AWS",
         },
     ]
     session.client.return_value.get_paginator.assert_called_once_with("list_accounts")
+
+
+def test_transform_roles_keeps_the_trust_policy_principal_type(mocker):
+    # Service and Federated principals have no account in them; access_type stays as before,
+    # principal_type says what kind of principal the trust policy names.
+    session = mocker.Mock()
+    session.client.return_value.get_paginator.return_value.paginate.return_value = []
+    roles = [
+        {
+            "Arn": "arn:aws:iam::000000000000:role/example",
+            "AssumeRolePolicyDocument": {
+                "Statement": [
+                    {"Effect": "Allow", "Principal": {"Service": "pods.eks.amazonaws.com"}},
+                    {"Effect": "Allow", "Principal": {"Federated": "accounts.google.com"}},
+                ],
+            },
+        },
+    ]
+
+    result = iam.transform_roles(
+        session,
+        roles,
+        [{"resource": roles[0]["Arn"]}],
+        {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
+    )
+
+    assert [
+        (p["principal"], p["principal_type"], p["access_type"])
+        for p in result["Roles"][0]["ExternalAccountPrincipals"]
+    ] == [
+        ("pods.eks.amazonaws.com", "Service", "ThirdParty"),
+        ("accounts.google.com", "Federated", "ThirdParty"),
+    ]
 
 
 def test_transform_policy_data_correctly_creates_lists_of_statements():

@@ -13,7 +13,7 @@ def _role(account_id, access_type):
         'CreateDate': datetime.datetime(2024, 1, 1), 'RoleName': 'vendor-access', 'Path': '/',
         'AssumeRolePolicyDocument': {'Statement': [{'Effect': 'Allow', 'Principal': {'AWS': VENDOR}}]},
         'ExternalAccountPrincipals': [
-            {'principal': VENDOR, 'access_type': access_type, 'account_id': '999999999901'},
+            {'principal': VENDOR, 'access_type': access_type, 'account_id': '999999999901', 'principal_type': 'AWS'},
         ],
     }
 
@@ -27,17 +27,17 @@ def test_external_principal_access_type_is_per_trusting_role(neo4j_session):
         iam.load_roles(neo4j_session, [_role(account_id, access_type)], account_id, TEST_UPDATE_TAG)
 
     trusts = {
-        (r['role'], r['access_type']) for r in neo4j_session.run(
+        (r['role'], r['access_type'], r['principal_type']) for r in neo4j_session.run(
             """
             MATCH (role:AWSRole)-[t:TRUSTS_AWS_PRINCIPAL]->(:AWSExternalPrincipal{principal: $vendor})
-            RETURN role.arn AS role, t.access_type AS access_type
+            RETURN role.arn AS role, t.access_type AS access_type, t.principal_type AS principal_type
             """,
             vendor=VENDOR,
         )
     }
     assert trusts == {
-        ('arn:aws:iam::ep-a1:role/vendor-access', 'CrossAccount'),
-        ('arn:aws:iam::ep-b1:role/vendor-access', 'ThirdParty'),
+        ('arn:aws:iam::ep-a1:role/vendor-access', 'CrossAccount', 'AWS'),
+        ('arn:aws:iam::ep-b1:role/vendor-access', 'ThirdParty', 'AWS'),
     }
     # The shared node keeps only global facts, not the last tenant's verdict.
     node = neo4j_session.run(

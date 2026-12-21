@@ -468,6 +468,7 @@ def transform_roles(
                             "access_type": "CrossAccount" if internal_principal else "ThirdParty",
                             "account_id": account_id,
                             "principal": principal,
+                            "principal_type": principal_type,
                             "org_management_account": management_account_id is not None
                             and account_id == management_account_id,
                         },
@@ -782,6 +783,8 @@ def load_roles(
     # global facts. access_type (CrossAccount when the principal's account is in the role's organization,
     # else ThirdParty) depends on the tenant, so it is on the trust edge only; inventory-sync-aws reads it there.
     # org_management_account is per tenant too: true when the principal's account manages the role's organization.
+    # principal_type is the trust policy's key for the principal (AWS, Service, Federated, CanonicalUser), so
+    # readers can tell services and identity providers from accounts. It rides on the edge with access_type.
     ingest_external_account_principals = """
     UNWIND $DictList AS item
     MERGE (epnode:AWSExternalPrincipal{principal: item.principal})
@@ -792,7 +795,7 @@ def load_roles(
     MATCH (:AWSAccount{id: $AWS_ACCOUNT_ID})-[:RESOURCE]->(role:AWSRole{arn: item.role_arn})
     MERGE (role)-[r:TRUSTS_AWS_PRINCIPAL]->(epnode)
     ON CREATE SET r.firstseen = timestamp()
-    SET r.lastupdated = $aws_update_tag, r.access_type = item.access_type,
+    SET r.lastupdated = $aws_update_tag, r.access_type = item.access_type, r.principal_type = item.principal_type,
     r.org_management_account = item.org_management_account
     """
 
@@ -830,6 +833,7 @@ def load_roles(
             "access_type": external_principal.get("access_type"),
             "account_id": external_principal.get("account_id"),
             "org_management_account": external_principal.get("org_management_account", False),
+            "principal_type": external_principal.get("principal_type"),
             "role_arn": role["Arn"],
         }
         for role in roles
