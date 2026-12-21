@@ -98,7 +98,8 @@ def test__get_role_tags_no_tags(mocker):
     assert result == []
 
 
-def test_get_external_access_roles_filters_active_findings(mocker):
+def test_get_external_access_roles_reads_active_and_archived_findings(mocker):
+    # Archived findings are vendors the customer approved; they must stay labelled third party.
     session = mocker.Mock()
     client = session.client.return_value
     client.list_analyzers.return_value = {"analyzers": [{"arn": "analyzer-arn"}]}
@@ -112,7 +113,7 @@ def test_get_external_access_roles_filters_active_findings(mocker):
         analyzerArn="analyzer-arn",
         filter={
             "resourceType": {"eq": ["AWS::IAM::Role"]},
-            "status": {"eq": ["ACTIVE"]},
+            "status": {"eq": ["ACTIVE", "ARCHIVED"]},
         },
     )
 
