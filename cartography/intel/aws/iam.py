@@ -10,6 +10,7 @@ from datetime import timezone
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Optional
 from typing import Tuple
 
 import boto3
@@ -391,6 +392,39 @@ def get_external_access_roles(boto3_session: boto3.session.Session, common_job_p
         return []
 
 
+def _get_organization_accounts(boto3_session: boto3.session.Session) -> Tuple[List[str], Optional[str]]:
+    """The scanned account's organization: (account ids from ListAccounts, management account id).
+
+    ListAccounts only works from the management account or a delegated administrator; those accounts are the
+    customer's own, so they are CrossAccount. DescribeOrganization works from any member account, but the
+    management account it names may belong to a reseller or managed-service provider, so it is not marked
+    internal from that alone: its trust edges carry org_management_account and inventory-sync-aws decides.
+    """
+    try:
+        client = boto3_session.client("organizations")
+    except Exception:
+        # Without a client only AWS_INTERNAL_ACCOUNTS marks accounts internal; the role batch still runs.
+        logger.warning("organizations client unavailable; organization accounts will not be treated as internal")
+        return [], None
+
+    account_ids: List[str] = []
+    try:
+        paginator = client.get_paginator("list_accounts")
+        account_ids = [account["Id"] for page in paginator.paginate() for account in page["Accounts"]]
+    except Exception:
+        logger.debug("organizations:ListAccounts unavailable; only the management account id will be known")
+
+    management_account_id: Optional[str] = None
+    try:
+        described = client.describe_organization()["Organization"]["MasterAccountId"]
+        if isinstance(described, str):
+            management_account_id = described
+    except Exception:
+        logger.debug("organizations:DescribeOrganization unavailable; the account may not be in an organization")
+
+    return account_ids, management_account_id
+
+
 @timeit
 def transform_roles(
     boto3_session: boto3.session.Session,
@@ -400,16 +434,7 @@ def transform_roles(
 ) -> Dict:
     external_access_roles_arn_list = [d["resource"] for d in external_access_roles if "resource" in d]
 
-    try:
-        client = boto3_session.client("organizations")
-        paginator = client.get_paginator("list_accounts")
-        internal_accounts = [
-            account["Id"]
-            for page in paginator.paginate()
-            for account in page["Accounts"]
-        ]
-    except Exception:
-        internal_accounts = []
+    internal_accounts, management_account_id = _get_organization_accounts(boto3_session)
 
     for role in roles:
         ExternalAccountPrincipals = []
@@ -436,22 +461,15 @@ def transform_roles(
                     ):
                         internal_principal = True
 
-                    if not internal_principal:
-                        ExternalAccountPrincipals.append(
-                            {
-                                "access_type": "ThirdParty",
-                                "account_id": account_id,
-                                "principal": principal,
-                            },
-                        )
-                    else:
-                        ExternalAccountPrincipals.append(
-                            {
-                                "access_type": "CrossAccount",
-                                "account_id": account_id,
-                                "principal": principal,
-                            },
-                        )
+                    ExternalAccountPrincipals.append(
+                        {
+                            "access_type": "CrossAccount" if internal_principal else "ThirdParty",
+                            "account_id": account_id,
+                            "principal": principal,
+                            "org_management_account": management_account_id is not None
+                            and account_id == management_account_id,
+                        },
+                    )
 
         role["ExternalAccountPrincipals"] = ExternalAccountPrincipals
 
@@ -761,6 +779,7 @@ def load_roles(
     # One AWSExternalPrincipal per principal, shared by every tenant whose roles trust it: it holds only
     # global facts. access_type (CrossAccount when the principal's account is in the role's organization,
     # else ThirdParty) depends on the tenant, so it is on the trust edge only; inventory-sync-aws reads it there.
+    # org_management_account is per tenant too: true when the principal's account manages the role's organization.
     ingest_external_account_principals = """
     UNWIND $DictList AS item
     MERGE (epnode:AWSExternalPrincipal{principal: item.principal})
@@ -771,7 +790,8 @@ def load_roles(
     MATCH (:AWSAccount{id: $AWS_ACCOUNT_ID})-[:RESOURCE]->(role:AWSRole{arn: item.role_arn})
     MERGE (role)-[r:TRUSTS_AWS_PRINCIPAL]->(epnode)
     ON CREATE SET r.firstseen = timestamp()
-    SET r.lastupdated = $aws_update_tag, r.access_type = item.access_type
+    SET r.lastupdated = $aws_update_tag, r.access_type = item.access_type,
+    r.org_management_account = item.org_management_account
     """
 
     # TODO support conditions
@@ -807,6 +827,7 @@ def load_roles(
             "principal": external_principal.get("principal"),
             "access_type": external_principal.get("access_type"),
             "account_id": external_principal.get("account_id"),
+            "org_management_account": external_principal.get("org_management_account", False),
             "role_arn": role["Arn"],
         }
         for role in roles

@@ -154,11 +154,13 @@ def test_transform_roles_paginates_organization_accounts(mocker):
             "access_type": "CrossAccount",
             "account_id": "222222222222",
             "principal": "arn:aws:iam::222222222222:root",
+            "org_management_account": False,
         },
         {
             "access_type": "ThirdParty",
             "account_id": "333333333333",
             "principal": "arn:aws:iam::333333333333:root",
+            "org_management_account": False,
         },
     ]
     session.client.return_value.get_paginator.assert_called_once_with("list_accounts")
@@ -182,3 +184,120 @@ def test_transform_policy_data_correctly_creates_lists_of_statements():
 
     # Assert that we correctly converted the statement to a list
     assert type(pol_statement_map['some-arn']['pol-name']) == list
+
+
+def _management_account_role():
+    return {
+        "Arn": "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole",
+        "AssumeRolePolicyDocument": {
+            "Statement": [{"Principal": {"AWS": ["arn:aws:iam::444444444444:root", "arn:aws:iam::333333333333:root"]}}],
+        },
+    }
+
+
+def _principals(result):
+    return [
+        (p["account_id"], p["access_type"], p["org_management_account"])
+        for p in result["Roles"][0]["ExternalAccountPrincipals"]
+    ]
+
+
+def test_transform_roles_flags_the_management_account_from_a_member_account(mocker):
+    # From a member account ListAccounts is denied and DescribeOrganization names the management account. It may
+    # be a reseller's (Ingram Micro manages customer organizations), so it stays ThirdParty and is only flagged.
+    session = mocker.Mock()
+    client = session.client.return_value
+    client.get_paginator.return_value.paginate.side_effect = Exception("AccessDeniedException")
+    client.describe_organization.return_value = {"Organization": {"MasterAccountId": "444444444444"}}
+    roles = [_management_account_role()]
+
+    result = iam.transform_roles(
+        session,
+        roles,
+        [{"resource": roles[0]["Arn"]}],
+        {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
+    )
+
+    assert _principals(result) == [
+        ("444444444444", "ThirdParty", True),
+        ("333333333333", "ThirdParty", False),
+    ]
+
+
+def test_transform_roles_management_account_listed_by_list_accounts_is_cross_account(mocker):
+    # ListAccounts only works from the management account or a delegated administrator: the organization is the
+    # customer's, so its accounts (management account included) are CrossAccount.
+    session = mocker.Mock()
+    client = session.client.return_value
+    client.get_paginator.return_value.paginate.return_value = [
+        {"Accounts": [{"Id": "000000000000"}, {"Id": "444444444444"}]},
+    ]
+    client.describe_organization.return_value = {"Organization": {"MasterAccountId": "444444444444"}}
+    roles = [_management_account_role()]
+
+    result = iam.transform_roles(
+        session,
+        roles,
+        [{"resource": roles[0]["Arn"]}],
+        {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
+    )
+
+    assert _principals(result) == [
+        ("444444444444", "CrossAccount", True),
+        ("333333333333", "ThirdParty", False),
+    ]
+
+
+def test_get_organization_accounts_without_an_organization(mocker):
+    session = mocker.Mock()
+    client = session.client.return_value
+    client.get_paginator.return_value.paginate.side_effect = Exception("AWSOrganizationsNotInUseException")
+    client.describe_organization.side_effect = Exception("AWSOrganizationsNotInUseException")
+
+    assert iam._get_organization_accounts(session) == ([], None)
+
+
+def test_get_organization_accounts_returns_the_list_and_the_management_account(mocker):
+    session = mocker.Mock()
+    client = session.client.return_value
+    client.get_paginator.return_value.paginate.return_value = [{"Accounts": [{"Id": "444444444444"}]}]
+    client.describe_organization.return_value = {"Organization": {"MasterAccountId": "444444444444"}}
+
+    assert iam._get_organization_accounts(session) == (["444444444444"], "444444444444")
+
+
+def test_get_organization_accounts_when_the_client_cannot_be_built(mocker):
+    session = mocker.Mock()
+    session.client.side_effect = Exception("EndpointConnectionError")
+    warning = mocker.patch.object(iam.logger, "warning")
+
+    assert iam._get_organization_accounts(session) == ([], None)
+    warning.assert_called_once()
+
+
+def test_transform_roles_falls_back_to_internal_accounts_when_the_client_cannot_be_built(mocker):
+    # A client() failure must not stop the role batch; AWS_INTERNAL_ACCOUNTS still marks accounts internal.
+    session = mocker.Mock()
+    session.client.side_effect = Exception("EndpointConnectionError")
+    roles = [_management_account_role()]
+
+    result = iam.transform_roles(
+        session,
+        roles,
+        [{"resource": roles[0]["Arn"]}],
+        {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": ["444444444444"]},
+    )
+
+    assert _principals(result) == [
+        ("444444444444", "CrossAccount", False),
+        ("333333333333", "ThirdParty", False),
+    ]
+
+
+def test_get_organization_accounts_keeps_the_list_when_describe_fails(mocker):
+    session = mocker.Mock()
+    client = session.client.return_value
+    client.get_paginator.return_value.paginate.return_value = [{"Accounts": [{"Id": "444444444444"}]}]
+    client.describe_organization.side_effect = Exception("AccessDeniedException")
+
+    assert iam._get_organization_accounts(session) == (["444444444444"], None)
