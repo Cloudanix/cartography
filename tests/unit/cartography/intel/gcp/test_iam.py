@@ -184,3 +184,78 @@ def test_transform_api_keys_sets_custom():
     keys = [{"uid": "abc", "name": "projects/p/locations/global/keys/abc"}]
     result = iam.transform_api_keys(keys, "p")
     assert result[0]["managed_type"] == "custom"
+
+
+def _domains_from(rows):
+    neo4j_session = MagicMock()
+    neo4j_session.execute_read.return_value = rows
+    return iam._get_organization_domains(neo4j_session, 'p1', {'WORKSPACE_ID': 'ws', 'GCP_ORGANIZATION_ID': 'org'})
+
+
+def test_organization_domains_come_from_display_name_and_directory_users():
+    rows = [{
+        'display_name': 'Customer.com', 'generated': False,
+        'directory_emails': ['alice@customer.com', 'bob@customer-eu.com'],
+    }]
+
+    assert _domains_from(rows) == frozenset({'customer.com', 'customer-eu.com'})
+
+
+def test_generated_organization_display_name_is_not_a_domain():
+    # Projects without an organization get a Cloudanix-generated one; its name is not the customer's domain.
+    rows = [{'display_name': 'cdx-generated.org', 'generated': True, 'directory_emails': []}]
+
+    assert _domains_from(rows) == frozenset()
+
+
+def test_display_name_that_is_not_a_domain_is_ignored():
+    rows = [{'display_name': 'Customer Inc', 'generated': False, 'directory_emails': []}]
+
+    assert _domains_from(rows) == frozenset()
+
+
+def test_organization_domains_read_failure_treats_members_as_external():
+    neo4j_session = MagicMock()
+    neo4j_session.execute_read.side_effect = Exception("ServiceUnavailable")
+
+    assert iam._get_organization_domains(
+        neo4j_session, 'p1', {'WORKSPACE_ID': 'ws', 'GCP_ORGANIZATION_ID': 'org'},
+    ) == frozenset()
+
+
+def test_partner_user_stays_third_party_when_the_customer_also_granted_the_partner_domain():
+    # A customer that granted domain:partner.com used to read partner.com as its own domain from the next sync on.
+    organization_domains = _domains_from([
+        {'display_name': 'customer.com', 'generated': False, 'directory_emails': ['alice@customer.com']},
+    ])
+
+    assert iam.classify_external_member('user:bob@partner.com', 'p1', organization_domains)['access_type'] \
+        == 'ThirdParty'
+    assert iam.classify_external_member('domain:partner.com', 'p1', organization_domains)['access_type'] \
+        == 'ThirdParty'
+    assert iam.classify_external_member('user:alice@customer.com', 'p1', organization_domains) is None
+
+
+def test_organization_domains_are_unknown_without_an_owning_organization():
+    # No owned organization above the project: nobody is internal.
+    assert _domains_from([]) == frozenset()
+
+
+def test_organization_domains_are_unknown_when_two_organizations_claim_the_project():
+    rows = [
+        {'id': 'organizations/1', 'display_name': 'customer.example', 'generated': False, 'directory_emails': []},
+        {'id': 'organizations/2', 'display_name': 'partner.example', 'generated': False, 'directory_emails': []},
+    ]
+
+    assert _domains_from(rows) == frozenset()
+
+
+def test_organization_domains_query_starts_from_the_project_not_the_first_organization():
+    neo4j_session = MagicMock()
+    neo4j_session.execute_read.return_value = []
+
+    iam._get_organization_domains(neo4j_session, 'p1', {'WORKSPACE_ID': 'ws', 'GCP_ORGANIZATION_ID': 'org'})
+
+    kwargs = neo4j_session.execute_read.call_args.kwargs
+    assert kwargs['GCP_PROJECT_ID'] == 'p1'
+    assert 'GCP_ORGANIZATION_ID' not in kwargs

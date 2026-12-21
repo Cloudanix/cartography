@@ -1,4 +1,7 @@
+import pytest
+
 from cartography.intel.gcp import apigateway
+from cartography.intel.gcp import crm
 from cartography.intel.gcp import iam
 from cartography.util import run_cleanup_job
 
@@ -20,7 +23,9 @@ def _seed(neo4j_session):
         neo4j_session.run(
             """
             MERGE (:CloudanixWorkspace{id: $WORKSPACE_ID})-[:OWNER]->(org:GCPOrganization{id: $GCP_ORGANIZATION_ID})
-                -[:OWNER]->(:GCPProject{id: $GCP_PROJECT_ID})
+                -[:OWNER]->(project:GCPProject{id: $GCP_PROJECT_ID})
+            // The project's parent in the resource hierarchy, as crm writes it.
+            MERGE (org)-[:RESOURCE]->(project)
             MERGE (org)-[:RESOURCE]->(:GCPRole{id: $GCP_ORGANIZATION_ID + '/roles/viewer', name: 'roles/viewer'})
             """,
             **params,
@@ -31,25 +36,41 @@ def _rows(neo4j_session, query, **kwargs):
     return {tuple(r.values()) for r in neo4j_session.run(query, **kwargs)}
 
 
-def _bind(neo4j_session, tenant, members, role='roles/viewer'):
+def _bind(neo4j_session, tenant, members, role='roles/viewer', update_tag=TEST_UPDATE_TAG):
     params = _params(tenant)
     parent_id = f"projects/{params['GCP_PROJECT_ID']}"
     bindings = [{'role': role, 'members': members, 'parent': 'project', 'parent_id': parent_id}]
     iam.load_bindings(
-        neo4j_session, bindings, params['GCP_PROJECT_ID'], params['GCP_ORGANIZATION_ID'], TEST_UPDATE_TAG, params,
+        neo4j_session, bindings, params['GCP_PROJECT_ID'], params['GCP_ORGANIZATION_ID'], update_tag, params,
     )
+
+
+def _set_organization_domain(neo4j_session, tenant, domain, directory_user=None):
+    # GCP names an organization after its primary domain; a Workspace directory user carries its customer id.
+    params = _params(tenant)
+    neo4j_session.run(
+        "MATCH (org:GCPOrganization{id: $org}) SET org.displayname = $domain, org.directory_customer_id = $customer",
+        org=params['GCP_ORGANIZATION_ID'], domain=domain, customer=f'C-{tenant}',
+    )
+    if directory_user:
+        neo4j_session.run(
+            "MATCH (org:GCPOrganization{id: $org}) "
+            "MERGE (org)-[:RESOURCE]->(:GCPUser:GCPPrincipal{id: $email, email: $email, customerId: $customer})",
+            org=params['GCP_ORGANIZATION_ID'], email=directory_user, customer=f'C-{tenant}',
+        )
 
 
 def test_organization_domains_are_the_syncing_orgs_only(neo4j_session):
     _seed(neo4j_session)
-    # The other customer granted its partner's domain a role; this customer's project holds its own domain.
+    _set_organization_domain(neo4j_session, TENANT, 'a-iamt.example', directory_user='carol@a-eu-iamt.example')
+    _set_organization_domain(neo4j_session, OTHER_TENANT, 'b-iamt.example', directory_user='dan@b-eu-iamt.example')
+    # The other customer granted its partner's domain a role.
     _bind(neo4j_session, OTHER_TENANT, ['domain:partner-iamt.example'])
-    neo4j_session.run(
-        "MATCH (p:GCPProject{id: $p}) MERGE (p)-[:RESOURCE]->(:GCPDomain:GCPPrincipal{id: $d, name: $d})",
-        p=_params(TENANT)['GCP_PROJECT_ID'], d='a-iamt.example',
-    )
 
-    assert iam._get_organization_domains(neo4j_session, _params(TENANT)) == frozenset({'a-iamt.example'})
+    params = _params(TENANT)
+    assert iam._get_organization_domains(neo4j_session, params['GCP_PROJECT_ID'], params) == frozenset(
+        {'a-iamt.example', 'a-eu-iamt.example'},
+    )
 
     # So a partner user in this customer's policy is third party, whatever other tenants granted.
     _bind(neo4j_session, TENANT, ['user:bob@partner-iamt.example', 'user:alice@a-iamt.example'])
@@ -58,6 +79,119 @@ def test_organization_domains_are_the_syncing_orgs_only(neo4j_session):
         "MATCH (:GCPRole{id: $role})-[:TRUSTS_GCP_PRINCIPAL]->(ep:GCPExternalPrincipal) RETURN ep.principal",
         role=f"{_params(TENANT)['GCP_ORGANIZATION_ID']}/roles/viewer",
     ) == {('user:bob@partner-iamt.example',)}
+
+
+def test_a_granted_partner_domain_stays_third_party_on_the_next_sync(neo4j_session):
+    # load_bindings writes a GCPDomain for every domain: member; that must not make the partner internal.
+    _seed(neo4j_session)
+    _set_organization_domain(neo4j_session, TENANT, 'a-iamt.example')
+    params = _params(TENANT)
+    partner = ['domain:partner-iamt.example', 'user:bob@partner-iamt.example']
+    # Each pass is a full sync: its own tag, then cleanup. eve is revoked before the second pass.
+    for update_tag, members in (
+        (TEST_UPDATE_TAG + 1, partner + ['user:eve@other-iamt.example']),
+        (TEST_UPDATE_TAG + 2, partner),
+    ):
+        _bind(neo4j_session, TENANT, members, update_tag=update_tag)
+        iam.cleanup_policy_binding(neo4j_session, {**params, 'UPDATE_TAG': update_tag})
+
+    # The module's graph is shared: an earlier test's directory user may add its domain, so check only the partner.
+    domains = iam._get_organization_domains(neo4j_session, params['GCP_PROJECT_ID'], params)
+    assert 'a-iamt.example' in domains
+    assert 'partner-iamt.example' not in domains
+    # Only the second pass's edges remain: refreshed with its tag, and the revoked member is gone.
+    assert _rows(
+        neo4j_session,
+        "MATCH (:GCPRole{id: $role})-[t:TRUSTS_GCP_PRINCIPAL{account_id: $project}]->(ep:GCPExternalPrincipal) "
+        "RETURN ep.principal, t.access_type, t.lastupdated",
+        role=f"{params['GCP_ORGANIZATION_ID']}/roles/viewer", project=params['GCP_PROJECT_ID'],
+    ) == {
+        ('domain:partner-iamt.example', 'ThirdParty', TEST_UPDATE_TAG + 2),
+        ('user:bob@partner-iamt.example', 'ThirdParty', TEST_UPDATE_TAG + 2),
+    }
+
+
+ORDER_WORKSPACE, ORDER_PROJECT = 'ws-iamt-order', 'proj-iamt-order'
+CUSTOMER_ORG = {
+    'name': 'organizations/iamt-customer', 'displayName': 'customer-iamt.example', 'lifecycleState': 'ACTIVE',
+    'owner': {'directoryCustomerId': 'C-iamt-customer'},
+}
+PARTNER_ORG = {
+    'name': 'organizations/iamt-partner', 'displayName': 'partner-iamt.example', 'lifecycleState': 'ACTIVE',
+    'owner': {'directoryCustomerId': 'C-iamt-partner'},
+}
+
+
+def _delete_order_fixture(neo4j_session):
+    neo4j_session.run(
+        "MATCH (n) WHERE n.id IN [$ws, $project, 'folders/iamt-eng'] OR n.id STARTS WITH 'organizations/iamt-' "
+        "DETACH DELETE n",
+        ws=ORDER_WORKSPACE, project=ORDER_PROJECT,
+    )
+
+
+def _sync_crm(neo4j_session, organizations, project_parent):
+    # Real crm loaders: GCP_ORGANIZATION_ID is the first visible organization, as in sync_gcp_organizations.
+    params = {
+        'UPDATE_TAG': TEST_UPDATE_TAG, 'WORKSPACE_ID': ORDER_WORKSPACE, 'LIMIT_SIZE': 1000,
+        'GCP_ORGANIZATION_ID': organizations[0]['name'], 'GCP_PROJECT_ID': ORDER_PROJECT,
+    }
+    crm.load_gcp_organizations(neo4j_session, organizations, TEST_UPDATE_TAG, params)
+    crm.load_gcp_folders(
+        neo4j_session,
+        [{
+            'name': 'folders/iamt-eng', 'parent': CUSTOMER_ORG['name'], 'displayName': 'eng',
+            'lifecycleState': 'ACTIVE',
+        }],
+        TEST_UPDATE_TAG, params,
+    )
+    project = {
+        'projectId': ORDER_PROJECT, 'projectNumber': '1', 'name': ORDER_PROJECT, 'lifecycleState': 'ACTIVE',
+        'parent': project_parent,
+    }
+    crm.load_gcp_projects(neo4j_session, [project], TEST_UPDATE_TAG, params, None)
+    neo4j_session.run(
+        "MATCH (org:GCPOrganization{id: $org}) MERGE (org)-[:RESOURCE]->(:GCPRole{id: $org + '/roles/viewer'})",
+        org=params['GCP_ORGANIZATION_ID'],
+    )
+    return params
+
+
+@pytest.mark.parametrize('organizations', [[PARTNER_ORG, CUSTOMER_ORG], [CUSTOMER_ORG, PARTNER_ORG]])
+def test_organization_domains_follow_the_projects_own_organization_in_either_order(neo4j_session, organizations):
+    # The project sits in a folder of the customer's organization; the partner's organization is also visible.
+    try:
+        params = _sync_crm(neo4j_session, organizations, {'type': 'folder', 'id': 'iamt-eng'})
+
+        assert iam._get_organization_domains(neo4j_session, ORDER_PROJECT, params) == frozenset(
+            {'customer-iamt.example'},
+        )
+
+        bindings = [{
+            'role': 'roles/viewer', 'members': ['user:bob@partner-iamt.example', 'user:alice@customer-iamt.example'],
+            'parent': 'project', 'parent_id': f'projects/{ORDER_PROJECT}',
+        }]
+        iam.load_bindings(
+            neo4j_session, bindings, ORDER_PROJECT, params['GCP_ORGANIZATION_ID'], TEST_UPDATE_TAG, params,
+        )
+        assert _rows(
+            neo4j_session,
+            "MATCH (:GCPRole)-[:TRUSTS_GCP_PRINCIPAL{account_id: $project}]->(ep:GCPExternalPrincipal) "
+            "RETURN ep.principal",
+            project=ORDER_PROJECT,
+        ) == {('user:bob@partner-iamt.example',)}
+    finally:
+        _delete_order_fixture(neo4j_session)
+
+
+def test_organization_domains_are_unknown_when_the_projects_organization_is_not_this_workspaces(neo4j_session):
+    # The project's parent is an organization the credentials cannot see: no domain is trusted.
+    try:
+        params = _sync_crm(neo4j_session, [PARTNER_ORG], {'type': 'organization', 'id': 'iamt-unseen'})
+
+        assert iam._get_organization_domains(neo4j_session, ORDER_PROJECT, params) == frozenset()
+    finally:
+        _delete_order_fixture(neo4j_session)
 
 
 def _service_account(tenant):
