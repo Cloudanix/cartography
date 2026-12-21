@@ -31,8 +31,10 @@ class TestLoadUsers:
     def test_single_batched_write(self):
         session = MagicMock()
 
-        iam.load_users(session, [USER, {**USER, "Arn": "arn:aws:iam::1234:user/bob", "UserName": "bob"}],
-                       TEST_ACCOUNT_ID, TEST_UPDATE_TAG)
+        iam.load_users(
+            session, [USER, {**USER, "Arn": "arn:aws:iam::1234:user/bob", "UserName": "bob"}],
+            TEST_ACCOUNT_ID, TEST_UPDATE_TAG,
+        )
 
         assert session.execute_write.call_count == 1
         call = session.execute_write.call_args
@@ -100,9 +102,10 @@ class TestLoadRoles:
         assert external_call.kwargs["DictList"] == [
             {
                 "principal": "arn:aws:iam::9999:root", "access_type": "cross-account",
-                "account_id": "9999", "role_arn": ROLE["Arn"],
+                "account_id": "9999", "org_management_account": False, "role_arn": ROLE["Arn"],
             },
         ] * 2
+        assert "r.org_management_account = item.org_management_account" in external_call.args[1]
 
         # 2 principal entries per role (Service + AWS list entry) x 2 roles
         assert "TRUSTS_AWS_PRINCIPAL" in trust_call.args[1]
