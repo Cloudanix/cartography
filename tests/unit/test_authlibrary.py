@@ -188,3 +188,18 @@ def test_customer_hop_failure_is_not_retried(code):
     extra = context.logger.exception.call_args.kwargs["extra"]
     assert extra["cdx_role_arn"] == CONNECTION
     assert EXTERNAL_ID not in str(context.logger.mock_calls)
+
+
+@pytest.mark.parametrize("code, raised", [("AccessDenied", AWSPermissionError), ("Throttling", AWSRequestError)])
+def test_first_hop_failure_is_classified_with_role_context(code, raised):
+    context = _context()
+    auth = AuthLibrary(context)
+    error = ClientError({"Error": {"Code": code, "Message": "denied"}}, "AssumeRole")
+    with patch("libraries.authlibrary.boto3.client") as client:
+        client.return_value.assume_role.side_effect = error
+        with pytest.raises(raised):
+            auth.assume_role(_args(CONNECTION))
+    extra = context.logger.exception.call_args.kwargs["extra"]
+    assert extra["cdx_role_arn"] == CONNECTION
+    assert extra["eventId"] == "evt-1"
+    assert EXTERNAL_ID not in str(context.logger.mock_calls)

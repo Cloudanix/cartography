@@ -101,7 +101,15 @@ class AuthLibrary:
                 "customer_role_arn": args.get("customer_role_arn"),
             },
         )
-        session = self._get_cross_account_session(cdx_role_arn)
+        try:
+            session = self._get_cross_account_session(cdx_role_arn)
+        except ClientError as e:
+            raise classify_error(
+                self.context.logger,
+                e,
+                "Failed to assume Cloudanix role",
+                extra={**log_context, "cdx_role_arn": cdx_role_arn, "customer_role_arn": args.get("customer_role_arn")},
+            )
 
         try:
             sts_client = session.client(
