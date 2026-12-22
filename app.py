@@ -126,7 +126,7 @@ def process_request(context, args, retry=0):
                     f"error while getting auth creds: {e}",
                     exc_info=True,
                     stack_info=True,
-                    extra={"context": args},
+                    extra=request_log_context(args),
                 )
 
                 sns_helper = SNSLibrary(context)
@@ -286,7 +286,7 @@ def process_request(context, args, retry=0):
             f"Neo4j Error. Retry - {retry} ",
             extra={
                 "error": str(e),
-                "message": args,
+                **request_log_context(args),
             },
         )
         retry += 1
@@ -553,7 +553,7 @@ def aws_process_cartography(event, ctx):
             "body": json.dumps(response),
         }
 
-    context.logger.debug(f"message: {json.dumps(params)}")
+    context.logger.debug("message received", extra=request_log_context(params))
 
     process_request(context, params)
 
@@ -628,8 +628,21 @@ def extend_visibility_timeout(message, receipt_handle, timeout_duration, stop_ev
         logging.error(f"Error extending visibilityTimeout: {str(e)}")
 
 
+def message_log_context(message: dict) -> dict:
+    """Identifiers of an SQS message that are safe to log (see request_log_context)."""
+    try:
+        params = json.loads(message["Body"])
+    except (KeyError, TypeError, ValueError):
+        params = None
+    if not isinstance(params, dict):
+        return {"messageId": message.get("MessageId")}
+    return {**request_log_context(params), "messageId": message.get("MessageId")}
+
+
 def process_message(context: AppContext, message: dict):
-    context.logger.debug("Processing message", extra={"message": message["Body"]})
+    # Never log message["Body"]: it carries externalId (AWS) or refreshToken (Azure).
+    log_context = message_log_context(message)
+    context.logger.debug("Processing message", extra=log_context)
 
     is_success = False
     try:
@@ -649,7 +662,7 @@ def process_message(context: AppContext, message: dict):
         params = json.loads(message["Body"])
         context.logger.debug(
             "Received",
-            extra={"message": params, "handle": receipt_handle},
+            extra={**log_context, "handle": receipt_handle},
         )
 
         process_request(context, params)
@@ -659,7 +672,7 @@ def process_message(context: AppContext, message: dict):
         context.logger.debug(
             "Message processed successfully",
             extra={
-                "message": message["Body"],
+                **log_context,
                 "handle": receipt_handle,
                 "success": is_success,
             },
@@ -670,7 +683,7 @@ def process_message(context: AppContext, message: dict):
             "Error processing message",
             extra={
                 "error": str(e),
-                "message": message["Body"],
+                **log_context,
                 "handle": message["ReceiptHandle"],
                 "success": is_success,
             },
@@ -688,7 +701,7 @@ def process_message(context: AppContext, message: dict):
                 context.logger.debug(
                     "Successfully deleted message from queue",
                     extra={
-                        "message": message["Body"],
+                        **log_context,
                         "handle": receipt_handle,
                         "status": status,
                     },
@@ -697,7 +710,7 @@ def process_message(context: AppContext, message: dict):
                 context.logger.debug(
                     "Failed to delete message from queue",
                     extra={
-                        "message": message["Body"],
+                        **log_context,
                         "handle": receipt_handle,
                         "status": status,
                     },
@@ -706,7 +719,7 @@ def process_message(context: AppContext, message: dict):
             context.logger.info(
                 "Processing did not complete successfully. Not deleting message so it can be re-processed.",
                 extra={
-                    "message": message["Body"],
+                    **log_context,
                     "handle": receipt_handle,
                 },
             )
