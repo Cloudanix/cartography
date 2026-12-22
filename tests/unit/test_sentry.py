@@ -66,6 +66,7 @@ def test_init_turns_off_locals_and_pii():
     assert kwargs["include_local_variables"] is False
     assert kwargs["send_default_pii"] is False
     assert kwargs["before_send"] is sentry_util.scrub_event
+    assert kwargs["before_send_transaction"] is sentry_util.scrub_event
     assert kwargs["before_breadcrumb"] is sentry_util.scrub_breadcrumb
 
 
@@ -120,6 +121,16 @@ def test_tags_and_breadcrumbs_scrubbed(transport):
 
     sent = _sent(transport)
     assert b"after breadcrumb" in sent
+    assert PLANTED_VALUE.encode() not in sent
+
+
+def test_transaction_tags_scrubbed(transport):
+    # traces_sample_rate is 0.1 in production; force sampling so the transaction is sent.
+    with sentry_sdk.start_transaction(name="sync-transaction", sampled=True) as transaction:
+        transaction.set_tag("SessionToken", PLANTED_VALUE)
+
+    sent = _sent(transport)
+    assert b"sync-transaction" in sent
     assert PLANTED_VALUE.encode() not in sent
 
 

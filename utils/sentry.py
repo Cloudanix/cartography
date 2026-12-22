@@ -101,6 +101,8 @@ def init_sentry(dsn: Optional[str]) -> None:
         include_local_variables=False,
         send_default_pii=False,
         before_send=scrub_event,
+        # The SDK skips before_send for transaction events, so they need their own hook.
+        before_send_transaction=scrub_event,
         before_breadcrumb=scrub_breadcrumb,
     )
 
