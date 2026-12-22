@@ -71,6 +71,12 @@ ARG ARG_CDX_DEFAULT_REGION=""
 ENV CDX_DEFAULT_REGION=$ARG_CDX_DEFAULT_REGION
 ARG ARG_CDX_CROSS_ACCOUNT_ROLE_ARN=""
 ENV CDX_CROSS_ACCOUNT_ROLE_ARN=$ARG_CDX_CROSS_ACCOUNT_ROLE_ARN
+# Per-connection Cloudanix roles: account that owns cdx-customer-conn-* (validation only) and the
+# common-role cutover switch ("false" = connection roles only). See AuthLibrary.resolve_cdx_role_arn.
+ARG ARG_CDX_AWS_ACCOUNT_ID=""
+ENV CDX_AWS_ACCOUNT_ID=$ARG_CDX_AWS_ACCOUNT_ID
+ARG ARG_CDX_COMMON_ROLE_ALLOWED="true"
+ENV CDX_COMMON_ROLE_ALLOWED=$ARG_CDX_COMMON_ROLE_ALLOWED
 
 # Set the entry point
 ARG CDX_APP_VERSION=unknown
