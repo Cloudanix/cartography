@@ -77,6 +77,7 @@ def test_logging_account_role_or_sts_failure_drops_logging_account(error):
     context = _context(allowed=True)
     published = _publish(context, _request(), logging_side_effect=error)
     assert "loggingAccount" not in published
+    assert published["loggingAccountError"] == type(error).__name__
     assert published["credentials"]["aws_access_key_id"] == "a"
 
 
@@ -128,6 +129,7 @@ def test_logging_account_creds_attached_on_success():
     assert creds["type"] == "assumerole"
     assert "expiration" not in creds
     assert published["loggingAccount"]["bucketName"] == "trail-bucket"
+    assert "loggingAccountError" not in published
 
 
 def test_unexpected_logging_account_error_still_raises():

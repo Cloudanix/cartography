@@ -522,11 +522,12 @@ def without_external_ids(req):
 def attach_logging_account_creds(context, req):
     """Set req["loggingAccount"]["creds"]; on a role or STS failure drop loggingAccount instead.
 
-    Without loggingAccount the IAM entitlement service reads the account's own CloudTrail, and a per-page
-    failure there is caught and logged on its side, so right sizing degrades instead of breaking. Raising
-    here would leave the SQS message undeleted and re-run the whole sync until the redrive limit, which
-    cannot fix a missing or wrong role. A ServerError was already logged at ERROR, with identifiers
-    (auth_source=loggingAccount), where it was raised; a BotoCoreError (endpoint, timeout) is logged here.
+    A dropped logging account sets req["loggingAccountError"] to the exception type name. Without it the
+    request looks like one for an account that never had a logging account, and the consumer would take the
+    missing usage data for no usage. Raising here would leave the SQS message undeleted and re-run the whole
+    sync until the redrive limit, which cannot fix a missing or wrong role. A ServerError was already logged
+    at ERROR, with identifiers (auth_source=loggingAccount), where it was raised; a BotoCoreError (endpoint,
+    timeout) is logged here.
     """
     try:
         req["loggingAccount"] = get_logging_account_auth_creds(context, req)
@@ -537,6 +538,7 @@ def attach_logging_account_creds(context, req):
             extra={**request_log_context(req), "auth_source": "loggingAccount", "error": str(e)},
         )
         req.pop("loggingAccount", None)
+        req["loggingAccountError"] = type(e).__name__
         return
 
     # remove expiration (datetime field) attribute from loggingAccount creds
