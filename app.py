@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import signal
 import threading
 import time
@@ -20,6 +21,7 @@ from utils.logger import get_logger
 app_init = None
 context = None
 shutdown_event = threading.Event()
+AWS_ACCOUNT_ID_PATTERN = re.compile(r"[0-9]{12}")
 
 
 def handle_sigterm(signum, frame):
@@ -30,18 +32,44 @@ def current_config(env):
     return "config/production.json" if env == "PRODUCTION" else "config/default.json"
 
 
+def account_id_from_role_arn(arn) -> str:
+    """Account id of an IAM role ARN (arn:aws:iam::<account>:role/<name>), or "" when it is not one."""
+    parts = arn.split(":") if isinstance(arn, str) else []
+    if len(parts) != 6 or parts[:4] != ["arn", "aws", "iam", ""]:
+        return ""
+    return parts[4]
+
+
+def resolve_cdx_aws_account_id(context) -> str:
+    """Cloudanix AWS account that owns the cdx-customer-conn-* roles; used only to validate role ARNs.
+
+    CDX_AWS_ACCOUNT_ID wins. When it is unset, the account of CDX_CROSS_ACCOUNT_ROLE_ARN is used: the common
+    role lives in the same Cloudanix account, and not every worker image passes the new variable.
+    Returns "" (every connection role rejected, fail closed) when neither yields a 12-digit account id.
+    """
+    source = "CDX_AWS_ACCOUNT_ID"
+    account_id = os.environ.get("CDX_AWS_ACCOUNT_ID", "").strip()
+    if not account_id:
+        source = "CDX_CROSS_ACCOUNT_ROLE_ARN"
+        account_id = account_id_from_role_arn(context.cross_account_role_arn)
+    if not AWS_ACCOUNT_ID_PATTERN.fullmatch(account_id):
+        context.logger.error(
+            "No valid Cloudanix AWS account id: every cdx-customer-conn role will be rejected",
+            extra={"source": source, "common_role_allowed": context.common_role_allowed},
+        )
+        return ""
+    context.logger.info("Cloudanix AWS account id for connection roles", extra={"source": source})
+    return account_id
+
+
 def set_cdx_role_config(context):
-    """Read the per-connection role settings (see AuthLibrary.resolve_cdx_role_arn)."""
-    # Cloudanix AWS account that owns the cdx-customer-conn-* roles; used only to validate role ARNs.
-    context.cdx_aws_account_id = os.environ.get("CDX_AWS_ACCOUNT_ID", "").strip()
+    """Read the per-connection role settings (see AuthLibrary.resolve_cdx_role_arn).
+
+    Needs context.cross_account_role_arn set first.
+    """
     # Cutover switch for the common role. Only the literal "false" turns it off, so a typo keeps today's path.
     context.common_role_allowed = os.environ.get("CDX_COMMON_ROLE_ALLOWED", "true").strip().lower() != "false"
-    if not context.cdx_aws_account_id:
-        # Fail closed per request (every connection role is rejected), but say why once at startup.
-        context.logger.error(
-            "CDX_AWS_ACCOUNT_ID is not set: every cdx-customer-conn role will be rejected",
-            extra={"common_role_allowed": context.common_role_allowed},
-        )
+    context.cdx_aws_account_id = resolve_cdx_aws_account_id(context)
 
 
 def set_cross_account_role(context):

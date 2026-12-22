@@ -55,10 +55,45 @@ def test_common_role_flag_only_off_for_literal_false(monkeypatch, env, expected)
     context.logger.error.assert_not_called()
 
 
-def test_missing_account_id_logged_at_startup(monkeypatch):
+COMMON_ROLE = "arn:aws:iam::123456789012:role/common-role"
+
+
+@pytest.mark.parametrize("allowed", ["true", "false"])
+@pytest.mark.parametrize("common_role", ["", "not-an-arn", "arn:aws:iam::12345:role/common-role", None])
+def test_no_usable_account_id_fails_closed_and_is_logged(monkeypatch, allowed, common_role):
     monkeypatch.delenv("CDX_AWS_ACCOUNT_ID", raising=False)
-    monkeypatch.setenv("CDX_COMMON_ROLE_ALLOWED", "false")
-    context = MagicMock()
+    monkeypatch.setenv("CDX_COMMON_ROLE_ALLOWED", allowed)
+    context = MagicMock(cross_account_role_arn=common_role)
+    app.set_cdx_role_config(context)
+    assert context.cdx_aws_account_id == ""
+    context.logger.error.assert_called_once()
+    assert context.logger.error.call_args.kwargs["extra"]["source"] == "CDX_CROSS_ACCOUNT_ROLE_ARN"
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_account_id_derived_from_common_role_when_unset(monkeypatch, value):
+    monkeypatch.setenv("CDX_AWS_ACCOUNT_ID", value)
+    monkeypatch.delenv("CDX_COMMON_ROLE_ALLOWED", raising=False)
+    context = MagicMock(cross_account_role_arn=COMMON_ROLE)
+    app.set_cdx_role_config(context)
+    assert context.cdx_aws_account_id == ACCOUNT
+    assert context.common_role_allowed is True
+    context.logger.error.assert_not_called()
+    assert context.logger.info.call_args.kwargs["extra"]["source"] == "CDX_CROSS_ACCOUNT_ROLE_ARN"
+
+
+def test_explicit_account_id_wins_over_common_role(monkeypatch):
+    monkeypatch.setenv("CDX_AWS_ACCOUNT_ID", "210987654321")
+    context = MagicMock(cross_account_role_arn=COMMON_ROLE)
+    app.set_cdx_role_config(context)
+    assert context.cdx_aws_account_id == "210987654321"
+    assert context.logger.info.call_args.kwargs["extra"]["source"] == "CDX_AWS_ACCOUNT_ID"
+
+
+@pytest.mark.parametrize("value", ["12345678901", "1234567890123", "12345678901a", "123456789012\n1"])
+def test_malformed_explicit_account_id_fails_closed(monkeypatch, value):
+    monkeypatch.setenv("CDX_AWS_ACCOUNT_ID", value)
+    context = MagicMock(cross_account_role_arn=COMMON_ROLE)
     app.set_cdx_role_config(context)
     assert context.cdx_aws_account_id == ""
     context.logger.error.assert_called_once()
