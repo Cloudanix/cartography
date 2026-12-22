@@ -112,3 +112,28 @@ def test_unexpected_logging_account_error_still_raises():
     context = _context(allowed=True)
     with pytest.raises(KeyError):
         _publish(context, _request(), logging_side_effect=KeyError("bug"))
+
+
+@pytest.mark.parametrize("with_logging_role", [True, False])
+def test_published_request_carries_no_external_id(with_logging_role):
+    context = _context(allowed=True)
+    request = _request()
+    if with_logging_role:
+        request["loggingAccount"]["cdxCustomerAssumeRoleArn"] = f"arn:aws:iam::{ACCOUNT}:role/cdx-customer-conn-log1"
+    published = _publish(context, request)
+    raw = json.dumps(published)
+    assert MAIN_EXTERNAL_ID not in raw
+    assert LOGGING_EXTERNAL_ID not in raw
+    assert "externalId" not in published
+    assert "externalId" not in published.get("loggingAccount", {})
+    # What the consumer does read is still there.
+    assert published["externalRoleArn"] == "arn:aws:iam::111111111111:role/customer"
+    assert published["workspace"]["account_id"] == "111111111111"
+
+
+def test_without_external_ids_leaves_the_request_untouched():
+    request = _request()
+    app.without_external_ids(request)
+    assert request["externalId"] == MAIN_EXTERNAL_ID
+    assert request["loggingAccount"]["externalId"] == LOGGING_EXTERNAL_ID
+    assert app.without_external_ids({"loggingAccount": None}) == {"loggingAccount": None}
