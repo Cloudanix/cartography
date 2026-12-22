@@ -479,8 +479,9 @@ def get_logging_account_auth_creds(context, args):
             "customer_role_session_name": str(uuid.uuid4()),
             "customer_role_arn": logging_account.get("externalRoleArn"),
             "customer_external_id": logging_account.get("externalId"),
-            # Optional CDX per-customer role that assumes the customer role; absent = default role.
-            "cdx_customer_assume_role_arn": args.get("cdxCustomerAssumeRoleArn"),
+            # The logging account is its own source with its own connection role. Never the top-level value:
+            # that is the main source's role, which may assume only the main source's customer roles.
+            "cdx_customer_assume_role_arn": logging_account.get("cdxCustomerAssumeRoleArn"),
             "log_context": {
                 **request_log_context(args),
                 "auth_source": "loggingAccount",

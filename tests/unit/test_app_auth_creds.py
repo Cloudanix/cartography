@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 
 import app
+from utils.errors import CdxRoleError
 
 ACCOUNT = "123456789012"
 MAIN_ROLE = f"arn:aws:iam::{ACCOUNT}:role/cdx-customer-conn-main1"
@@ -78,3 +79,46 @@ def test_request_log_context_has_no_secrets():
     assert MAIN_EXTERNAL_ID not in logged
     assert "SECRET" not in logged
     assert "session-1" in logged
+
+
+LOGGING_ROLE = f"arn:aws:iam::{ACCOUNT}:role/cdx-customer-conn-log1"
+LOGGING_EXTERNAL_ID = "logging-external-id"
+
+
+def _logging_account(**overrides):
+    logging_account = {
+        "externalRoleArn": "arn:aws:iam::222222222222:role/logging",
+        "externalId": LOGGING_EXTERNAL_ID,
+        "cdxCustomerAssumeRoleArn": LOGGING_ROLE,
+    }
+    logging_account.update(overrides)
+    return logging_account
+
+
+def test_logging_account_uses_its_own_role_not_the_main_one():
+    params = _assume_role_params(app.get_logging_account_auth_creds, _request(loggingAccount=_logging_account()))
+    assert params["cdx_customer_assume_role_arn"] == LOGGING_ROLE
+    assert params["customer_role_arn"] == "arn:aws:iam::222222222222:role/logging"
+    assert params["customer_external_id"] == LOGGING_EXTERNAL_ID
+    assert params["log_context"]["auth_source"] == "loggingAccount"
+    assert LOGGING_EXTERNAL_ID not in str(params["log_context"])
+
+
+def test_logging_account_never_borrows_the_top_level_role():
+    logging_account = _logging_account()
+    del logging_account["cdxCustomerAssumeRoleArn"]
+    params = _assume_role_params(app.get_logging_account_auth_creds, _request(loggingAccount=logging_account))
+    assert params["cdx_customer_assume_role_arn"] is None
+
+
+def test_logging_account_without_role_after_cutover_fails_closed():
+    context = MagicMock(
+        app_env="PRODUCTION", cross_account_role_arn="arn:aws:iam::123456789012:role/common-role",
+        cdx_aws_account_id=ACCOUNT, common_role_allowed=False,
+    )
+    logging_account = _logging_account()
+    del logging_account["cdxCustomerAssumeRoleArn"]
+    with patch("libraries.authlibrary.boto3.client") as client:
+        with pytest.raises(CdxRoleError):
+            app.get_logging_account_auth_creds(context, _request(loggingAccount=logging_account))
+    client.assert_not_called()
