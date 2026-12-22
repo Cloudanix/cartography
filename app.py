@@ -203,10 +203,17 @@ def process_request(context, args, retry=0):
                 report_auth_failure(context, args, e)
 
                 sns_helper = SNSLibrary(context)
-                if args.get("params", {}).get("resultTopic"):
+                result_topic = auth_failure_result_topic(args)
+                if result_topic:
                     payload = {
                         "status": "failure",
-                        "params": args.get("params"),
+                        # Like the success payload: the consumer reads the identifiers from params.
+                        "params": args.get("params") or {
+                            "sessionString": args.get("sessionString"),
+                            "eventId": args.get("eventId"),
+                            "templateType": args.get("templateType"),
+                            "workspace": args.get("workspace"),
+                        },
                         "sessionString": args.get("sessionString"),
                         "eventId": args.get("eventId"),
                         "templateType": args.get("templateType"),
@@ -224,7 +231,7 @@ def process_request(context, args, retry=0):
                     }
                     status = sns_helper.publish(
                         json.dumps(payload),
-                        args["params"]["resultTopic"],
+                        result_topic,
                     )
                     context.logger.debug(
                         f"result published to SNS with status: {status}",
@@ -541,6 +548,20 @@ def request_log_context(args):
         "workspace": args.get("workspace"),
         "externalRoleArn": args.get("externalRoleArn"),
     }
+
+
+def auth_failure_result_topic(args):
+    """Topic that is told about an auth failure, or None.
+
+    A continuation message (pagination) carries the topic in params. A first request carries it at the top
+    level, where publish_response sends a result only for a partial or inventoryReturn run; same rule here.
+    """
+    topic = (args.get("params") or {}).get("resultTopic")
+    if topic:
+        return topic
+    if args.get("partial") or args.get("inventoryReturn"):
+        return args.get("resultTopic")
+    return None
 
 
 def report_auth_failure(context, args, error):

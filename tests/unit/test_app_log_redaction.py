@@ -88,6 +88,42 @@ def test_role_rejection_is_one_error_event_with_identifiers(monkeypatch):
     sns.return_value.publish.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "overrides, topic",
+    [
+        ({"resultTopic": "top", "partial": True}, "top"),
+        ({"resultTopic": "top", "inventoryReturn": True}, "top"),
+        ({"resultTopic": "top"}, None),  # a full run: publish_response sends no result there either
+        ({"partial": True}, None),
+        ({"params": {"resultTopic": "nested"}}, "nested"),
+    ],
+)
+def test_role_rejection_is_published_to_the_topic_the_success_path_uses(monkeypatch, overrides, topic):
+    _neo4j_env(monkeypatch)
+    context = MagicMock(
+        app_env="PRODUCTION", cross_account_role_arn="", cdx_aws_account_id="123456789012",
+        cdx_connection_role_prefix="cdx-customer-conn-", common_role_allowed=False,
+        assume_role_duration_seconds=1800, cdx_role_session_name="configured-session", sts_region="eu-west-1",
+    )
+    request = dict(REQUEST, cdxCustomerAssumeRoleArn=None)
+    del request["params"]
+    request.update(overrides)
+    with patch("app.SNSLibrary") as sns:
+        app.process_request(context, request)
+    publish = sns.return_value.publish
+    if topic is None:
+        publish.assert_not_called()
+        return
+    publish.assert_called_once()
+    message, published_topic = publish.call_args.args
+    assert published_topic == topic
+    payload = json.loads(message)
+    assert payload["status"] == "failure"
+    if topic == "top":
+        assert payload["params"]["eventId"] == "evt-1"
+        assert payload["params"]["sessionString"] == "session-1"
+
+
 def test_sts_failure_is_one_error_event(monkeypatch):
     _neo4j_env(monkeypatch)
     context = MagicMock(
