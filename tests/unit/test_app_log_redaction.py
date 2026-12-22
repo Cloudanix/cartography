@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
+from botocore.exceptions import ClientError
 
 import app
 
@@ -59,3 +60,42 @@ def test_auth_failure_log_has_identifiers_not_the_request(monkeypatch):
 @pytest.mark.parametrize("body", ["not json", json.dumps(["a"]), None])
 def test_message_log_context_survives_bad_bodies(body):
     assert app.message_log_context({"Body": body, "MessageId": "m-1"}) == {"messageId": "m-1"}
+
+
+def _neo4j_env(monkeypatch):
+    for name in ("CDX_APP_NEO4J_URI", "CDX_APP_NEO4J_USER", "CDX_APP_NEO4J_PWD"):
+        monkeypatch.setenv(name, "x")
+
+
+def test_role_rejection_is_one_error_event_with_identifiers(monkeypatch):
+    _neo4j_env(monkeypatch)
+    context = MagicMock(
+        app_env="PRODUCTION", cross_account_role_arn="arn:aws:iam::123456789012:role/common-role",
+        cdx_aws_account_id="123456789012", common_role_allowed=False,
+    )
+    with patch("libraries.authlibrary.boto3.client") as client, patch("app.SNSLibrary") as sns:
+        app.process_request(context, dict(REQUEST, cdxCustomerAssumeRoleArn=None))
+    client.assert_not_called()
+    context.logger.error.assert_called_once()
+    context.logger.exception.assert_not_called()
+    extra = context.logger.error.call_args.kwargs["extra"]
+    assert extra["eventId"] == "evt-1"
+    assert extra["auth_source"] == "main"
+    _assert_no_secrets(context)
+    # The failure is still published to resultTopic, so the message completes.
+    sns.return_value.publish.assert_called_once()
+
+
+def test_sts_failure_is_one_error_event(monkeypatch):
+    _neo4j_env(monkeypatch)
+    context = MagicMock(
+        app_env="PRODUCTION", cross_account_role_arn="", cdx_aws_account_id="123456789012", common_role_allowed=True,
+    )
+    error = ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, "AssumeRole")
+    with patch("libraries.authlibrary.boto3.client") as client, patch("app.SNSLibrary"):
+        client.return_value.assume_role.side_effect = error
+        app.process_request(context, dict(REQUEST))
+    context.logger.exception.assert_called_once()
+    context.logger.error.assert_not_called()
+    assert context.logger.exception.call_args.kwargs["extra"]["eventId"] == "evt-1"
+    _assert_no_secrets(context)

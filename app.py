@@ -16,6 +16,7 @@ from libraries.authlibrary import AuthLibrary
 from libraries.snslibrary import SNSLibrary
 from libraries.sqslibrary import SQSLibrary
 from utils.context import AppContext
+from utils.errors import ServerError
 from utils.logger import get_logger
 
 app_init = None
@@ -150,12 +151,7 @@ def process_request(context, args, retry=0):
                 creds = get_auth_creds(context, args)
 
             except Exception as e:
-                context.logger.error(
-                    f"error while getting auth creds: {e}",
-                    exc_info=True,
-                    stack_info=True,
-                    extra=request_log_context(args),
-                )
+                report_auth_failure(context, args, e)
 
                 sns_helper = SNSLibrary(context)
                 if args.get("params", {}).get("resultTopic"):
@@ -463,6 +459,20 @@ def request_log_context(args):
         "workspace": args.get("workspace"),
         "externalRoleArn": args.get("externalRoleArn"),
     }
+
+
+def report_auth_failure(context, args, error):
+    """Log a failure to get customer credentials exactly once at ERROR.
+
+    A ServerError (CdxRoleError, or an STS error through classify_error) was already logged at ERROR, with the
+    request identifiers and the role ARN, where it was raised; a second ERROR here would be a duplicate Sentry
+    event, so it is only noted at INFO.
+    """
+    message = f"error while getting auth creds: {error}"
+    if isinstance(error, ServerError):
+        context.logger.info(message, extra=request_log_context(args))
+        return
+    context.logger.error(message, exc_info=True, stack_info=True, extra=request_log_context(args))
 
 
 def get_auth_creds(context, args):
