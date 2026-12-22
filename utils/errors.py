@@ -22,6 +22,10 @@ class CdxRoleError(ServerError):
     """Raised when a request does not name a usable Cloudanix-account role for its source"""
 
 
+class CdxConfigError(CdxRoleError):
+    """Raised when a Cloudanix role setting (env) is missing or invalid, so no role can be assumed"""
+
+
 class InvalidRuleError(ServerError):
     """Raised when Rule is invalid"""
 

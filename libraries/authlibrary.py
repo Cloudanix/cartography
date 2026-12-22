@@ -7,6 +7,7 @@ import boto3
 from boto3.session import Session
 from botocore.exceptions import ClientError
 
+from utils.errors import CdxConfigError
 from utils.errors import CdxRoleError
 from utils.errors import classify_error
 
@@ -14,6 +15,9 @@ from utils.errors import classify_error
 ENV_CDX_AWS_ACCOUNT_ID = "CDX_AWS_ACCOUNT_ID"
 ENV_CDX_COMMON_ROLE_ALLOWED = "CDX_COMMON_ROLE_ALLOWED"
 ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX = "CDX_CUSTOMER_CONNECTION_ROLE_PREFIX"
+ENV_CDX_ASSUME_ROLE_DURATION_SECONDS = "CDX_ASSUME_ROLE_DURATION_SECONDS"
+ENV_CDX_ROLE_SESSION_NAME = "CDX_ROLE_SESSION_NAME"
+ENV_CDX_STS_REGION = "CDX_STS_REGION"
 
 # AWS contract, not config: an AWS account id is exactly 12 digits.
 AWS_ACCOUNT_ID_PATTERN = re.compile(r"[0-9]{12}")
@@ -25,10 +29,15 @@ IAM_ROLE_NAME_PATTERN = re.compile(r"[\w+=,.@-]+", re.ASCII)
 # Console contract, not config: a connection role name ends in the source id_string, lower-case a-z0-9.
 CONNECTION_ROLE_ID_PATTERN = "[a-z0-9]+"
 
-CDX_ROLE_SESSION_NAME = "cdx-cross-account-session-cartography"
-# Both hops are role chaining (the worker's own credentials are a role session), which AWS caps at one
-# hour, and connection roles are created with a one-hour max session. Asking for more fails.
-SESSION_SECONDS = 3600
+# STS contract, not config: validation bounds for CDX_ASSUME_ROLE_DURATION_SECONDS. AssumeRole takes at least
+# 900 s, and both hops are role chaining (the worker's own credentials are a role session), which AWS caps
+# at one hour. Asking for more fails.
+MIN_ASSUME_ROLE_SECONDS = 900
+MAX_CHAINED_ASSUME_ROLE_SECONDS = 3600
+# STS contract, not config: a RoleSessionName is 2 to 64 characters of [\w+=,.@-].
+ROLE_SESSION_NAME_PATTERN = re.compile(r"[\w+=,.@-]{2,64}", re.ASCII)
+# AWS contract, not config: the shape of a region name (us-east-1, us-gov-west-1); validates CDX_STS_REGION.
+AWS_REGION_PATTERN = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]+")
 
 
 class AuthLibrary:
@@ -86,16 +95,30 @@ class AuthLibrary:
             return "no role in the request and no common role configured"
         return "role is neither a connection role of the Cloudanix account nor the common role"
 
+    def _require_assume_settings(self):
+        """Refuse to assume any role while a setting read at cold start is missing or invalid.
+
+        :raises CdxConfigError: naming the env var. Not logged again here: set_cdx_role_config logged it once at
+            ERROR, and a CdxRoleError reaches the request log at INFO (see app.report_auth_failure).
+        """
+        for name, value in (
+            (ENV_CDX_ASSUME_ROLE_DURATION_SECONDS, self.context.assume_role_duration_seconds),
+            (ENV_CDX_ROLE_SESSION_NAME, self.context.cdx_role_session_name),
+            (ENV_CDX_STS_REGION, self.context.sts_region),
+        ):
+            if not value:
+                raise CdxConfigError(f"Assume-role refused: {name} is missing or invalid")
+
     def _get_cross_account_session(self, cdx_role_arn: str) -> Session:
         """Assume the Cloudanix-account role using the worker's default credentials.
 
         cdx_role_arn is already resolved by resolve_cdx_role_arn; no fallback here.
         """
-        sts_client = boto3.client("sts", region_name="us-east-1")
+        sts_client = boto3.client("sts", region_name=self.context.sts_region)
         response = sts_client.assume_role(
             RoleArn=cdx_role_arn,
-            RoleSessionName=CDX_ROLE_SESSION_NAME,
-            DurationSeconds=SESSION_SECONDS,
+            RoleSessionName=self.context.cdx_role_session_name,
+            DurationSeconds=self.context.assume_role_duration_seconds,
         )
         return Session(
             aws_access_key_id=response["Credentials"]["AccessKeyId"],
@@ -110,6 +133,7 @@ class AuthLibrary:
         (request value, may be absent) and optional log_context (request identifiers, never secrets).
         """
         log_context = args.get("log_context") or {}
+        self._require_assume_settings()
         cdx_role_arn = self.resolve_cdx_role_arn(args.get("cdx_customer_assume_role_arn"), log_context)
         self.context.logger.info(
             "Assuming customer role via Cloudanix role",
@@ -133,7 +157,7 @@ class AuthLibrary:
         try:
             sts_client = session.client(
                 "sts",
-                region_name="us-east-1",
+                region_name=self.context.sts_region,
                 # endpoint_url=f"https://sts.{region_name}.amazonaws.com",
             )
         except ClientError as e:
@@ -144,7 +168,7 @@ class AuthLibrary:
                 ExternalId=args["customer_external_id"],
                 RoleArn=args["customer_role_arn"],
                 RoleSessionName=args["customer_role_session_name"],
-                DurationSeconds=SESSION_SECONDS,
+                DurationSeconds=self.context.assume_role_duration_seconds,
             )
         except ClientError as e:
             raise classify_error(

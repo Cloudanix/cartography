@@ -44,10 +44,83 @@ def _valid_role_env(monkeypatch):
     monkeypatch.setenv("CDX_AWS_ACCOUNT_ID", ACCOUNT)
     monkeypatch.setenv("CDX_COMMON_ROLE_ALLOWED", "true")
     monkeypatch.setenv("CDX_CUSTOMER_CONNECTION_ROLE_PREFIX", "cdx-customer-conn-")
+    monkeypatch.setenv("CDX_ASSUME_ROLE_DURATION_SECONDS", "3600")
+    monkeypatch.setenv("CDX_ROLE_SESSION_NAME", "cdx-cross-account-session-cartography")
+    monkeypatch.setenv("CDX_STS_REGION", "us-east-1")
 
 
 def _logged_env_vars(context):
     return [call.kwargs["extra"]["env_var"] for call in context.logger.error.call_args_list]
+
+
+def _set_or_unset(monkeypatch, name, value):
+    if value is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, value)
+
+
+def test_valid_settings_are_read_without_error():
+    context = MagicMock()
+    app.set_cdx_role_config(context)
+    assert context.assume_role_duration_seconds == 3600
+    assert context.cdx_role_session_name == "cdx-cross-account-session-cartography"
+    assert context.sts_region == "us-east-1"
+    context.logger.error.assert_not_called()
+
+
+@pytest.mark.parametrize("value, expected", [("900", 900), (" 1800 ", 1800), ("3600", 3600)])
+def test_configured_duration_is_read(monkeypatch, value, expected):
+    monkeypatch.setenv("CDX_ASSUME_ROLE_DURATION_SECONDS", value)
+    context = MagicMock()
+    app.set_cdx_role_config(context)
+    assert context.assume_role_duration_seconds == expected
+    context.logger.error.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [None, "", "899", "3601", "14400", "-900", "1800.0", "1e3", "abc", "１８００"])
+def test_missing_or_invalid_duration_refuses_assume(monkeypatch, value):
+    _set_or_unset(monkeypatch, "CDX_ASSUME_ROLE_DURATION_SECONDS", value)
+    context = MagicMock()
+    app.set_cdx_role_config(context)
+    assert context.assume_role_duration_seconds is None
+    assert _logged_env_vars(context) == ["CDX_ASSUME_ROLE_DURATION_SECONDS"]
+
+
+@pytest.mark.parametrize("value", ["ab", "a" * 64, "svc+name=x,y.z@w-1"])
+def test_configured_session_name_is_read(monkeypatch, value):
+    monkeypatch.setenv("CDX_ROLE_SESSION_NAME", value)
+    context = MagicMock()
+    app.set_cdx_role_config(context)
+    assert context.cdx_role_session_name == value
+    context.logger.error.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [None, "", "a", "a" * 65, "has space", "has/slash", "sessión"])
+def test_missing_or_invalid_session_name_refuses_assume(monkeypatch, value):
+    _set_or_unset(monkeypatch, "CDX_ROLE_SESSION_NAME", value)
+    context = MagicMock()
+    app.set_cdx_role_config(context)
+    assert context.cdx_role_session_name == ""
+    assert _logged_env_vars(context) == ["CDX_ROLE_SESSION_NAME"]
+
+
+@pytest.mark.parametrize("value", ["us-east-1", "eu-west-2", "us-gov-west-1", "ap-southeast-4"])
+def test_configured_sts_region_is_read(monkeypatch, value):
+    monkeypatch.setenv("CDX_STS_REGION", value)
+    context = MagicMock()
+    app.set_cdx_role_config(context)
+    assert context.sts_region == value
+    context.logger.error.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [None, "", "US-EAST-1", "us-east", "useast1", "us-east-1/x"])
+def test_missing_or_invalid_sts_region_refuses_assume(monkeypatch, value):
+    _set_or_unset(monkeypatch, "CDX_STS_REGION", value)
+    context = MagicMock()
+    app.set_cdx_role_config(context)
+    assert context.sts_region == ""
+    assert _logged_env_vars(context) == ["CDX_STS_REGION"]
 
 
 def test_configured_prefix_is_read(monkeypatch):

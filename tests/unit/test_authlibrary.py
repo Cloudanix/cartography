@@ -7,10 +7,15 @@ from botocore.exceptions import ClientError
 from libraries.authlibrary import AuthLibrary
 from utils.errors import AWSPermissionError
 from utils.errors import AWSRequestError
+from utils.errors import CdxConfigError
 from utils.errors import CdxRoleError
 
 ACCOUNT = "123456789012"
 PREFIX = "cdx-customer-conn-"
+# Not the production values, so a literal left in code cannot pass.
+DURATION = 1800
+SESSION_NAME = "configured-session"
+STS_REGION = "eu-west-1"
 CONNECTION = f"arn:aws:iam::{ACCOUNT}:role/cdx-customer-conn-abc123"
 COMMON = f"arn:aws:iam::{ACCOUNT}:role/common-role"
 CUSTOMER_ROLE = "arn:aws:iam::111111111111:role/customer"
@@ -40,6 +45,9 @@ def _context(allowed=True, account=ACCOUNT, common=COMMON, prefix=PREFIX):
         cdx_aws_account_id=account,
         cdx_connection_role_prefix=prefix,
         common_role_allowed=allowed,
+        assume_role_duration_seconds=DURATION,
+        cdx_role_session_name=SESSION_NAME,
+        sts_region=STS_REGION,
     )
 
 
@@ -139,7 +147,8 @@ def test_cross_account_session_uses_the_given_role_only():
         AuthLibrary(context)._get_cross_account_session(CONNECTION)
     kwargs = client.return_value.assume_role.call_args.kwargs
     assert kwargs["RoleArn"] == CONNECTION
-    assert kwargs["RoleSessionName"] == "cdx-cross-account-session-cartography"
+    assert kwargs["RoleSessionName"] == SESSION_NAME
+    assert client.call_args.kwargs["region_name"] == STS_REGION
 
 
 @pytest.mark.parametrize("requested, expected", [(CONNECTION, CONNECTION), (None, COMMON)])
@@ -192,7 +201,7 @@ def test_external_id_never_logged(requested):
     assert not any(EXTERNAL_ID in line for line in logged)
 
 
-def test_both_hops_request_at_most_one_hour():
+def test_both_hops_use_the_configured_duration_session_name_and_region():
     context = _context()
     auth = AuthLibrary(context)
     with patch("libraries.authlibrary.boto3.client") as client, patch("libraries.authlibrary.Session") as session:
@@ -200,9 +209,32 @@ def test_both_hops_request_at_most_one_hour():
         customer_sts = session.return_value.client.return_value
         customer_sts.assume_role.return_value = _creds("x")
         auth.assume_role(_args(CONNECTION))
-    assert client.return_value.assume_role.call_args.kwargs["DurationSeconds"] == 3600
+    first_hop = client.return_value.assume_role.call_args.kwargs
+    assert first_hop["DurationSeconds"] == DURATION
+    assert first_hop["RoleSessionName"] == SESSION_NAME
+    assert client.call_args.kwargs["region_name"] == STS_REGION
     customer_sts.assume_role.assert_called_once()
-    assert customer_sts.assume_role.call_args.kwargs["DurationSeconds"] == 3600
+    assert customer_sts.assume_role.call_args.kwargs["DurationSeconds"] == DURATION
+    assert customer_sts.assume_role.call_args.kwargs["RoleSessionName"] == "s"  # the request's own session name
+    assert session.return_value.client.call_args.kwargs["region_name"] == STS_REGION
+
+
+@pytest.mark.parametrize(
+    "setting, env_var",
+    [
+        ("assume_role_duration_seconds", "CDX_ASSUME_ROLE_DURATION_SECONDS"),
+        ("cdx_role_session_name", "CDX_ROLE_SESSION_NAME"),
+        ("sts_region", "CDX_STS_REGION"),
+    ],
+)
+@pytest.mark.parametrize("bad", [None, ""])
+def test_missing_assume_setting_refuses_before_any_sts_call(setting, env_var, bad):
+    context = _context()
+    setattr(context, setting, bad)
+    with patch("libraries.authlibrary.boto3.client") as client:
+        with pytest.raises(CdxConfigError, match=env_var):
+            AuthLibrary(context).assume_role(_args(CONNECTION))
+    client.assert_not_called()
 
 
 @pytest.mark.parametrize("code", ["AccessDenied", "ValidationError"])

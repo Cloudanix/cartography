@@ -13,11 +13,18 @@ from neo4j.exceptions import Neo4jError
 import cartography.cli
 from libraries.authlibrary import AuthLibrary
 from libraries.authlibrary import AWS_ACCOUNT_ID_PATTERN
+from libraries.authlibrary import AWS_REGION_PATTERN
 from libraries.authlibrary import COMMON_ROLE_OFF_VALUE
+from libraries.authlibrary import ENV_CDX_ASSUME_ROLE_DURATION_SECONDS
 from libraries.authlibrary import ENV_CDX_AWS_ACCOUNT_ID
 from libraries.authlibrary import ENV_CDX_COMMON_ROLE_ALLOWED
 from libraries.authlibrary import ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX
+from libraries.authlibrary import ENV_CDX_ROLE_SESSION_NAME
+from libraries.authlibrary import ENV_CDX_STS_REGION
 from libraries.authlibrary import IAM_ROLE_NAME_PATTERN
+from libraries.authlibrary import MAX_CHAINED_ASSUME_ROLE_SECONDS
+from libraries.authlibrary import MIN_ASSUME_ROLE_SECONDS
+from libraries.authlibrary import ROLE_SESSION_NAME_PATTERN
 from libraries.snslibrary import SNSLibrary
 from libraries.sqslibrary import SQSLibrary
 from utils.context import AppContext
@@ -50,6 +57,15 @@ def log_bad_setting(context, name: str, effect: str):
     context.logger.error(f"{name} is missing or invalid: {effect}", extra={"env_var": name})
 
 
+def read_valid_setting(context, name: str, pattern, effect: str) -> str:
+    """Value of env var `name` when it fully matches `pattern`, else "" with one ERROR naming the variable."""
+    value = read_env(name)
+    if pattern.fullmatch(value):
+        return value
+    log_bad_setting(context, name, effect)
+    return ""
+
+
 def read_common_role_allowed(context) -> bool:
     """CDX_COMMON_ROLE_ALLOWED: the cutover switch for the common role.
 
@@ -63,45 +79,45 @@ def read_common_role_allowed(context) -> bool:
     return raw.lower() != COMMON_ROLE_OFF_VALUE
 
 
-def read_cdx_aws_account_id(context) -> str:
-    """CDX_AWS_ACCOUNT_ID: the Cloudanix account that owns the connection roles, used to validate role ARNs.
-
-    Returns "" (every connection role rejected, fail closed) unless it is a 12-digit account id. Never derived
-    from another setting.
-    """
-    account_id = read_env(ENV_CDX_AWS_ACCOUNT_ID)
-    if AWS_ACCOUNT_ID_PATTERN.fullmatch(account_id):
-        return account_id
-    log_bad_setting(context, ENV_CDX_AWS_ACCOUNT_ID, "every connection role will be rejected")
-    return ""
-
-
-def read_connection_role_prefix(context) -> str:
-    """CDX_CUSTOMER_CONNECTION_ROLE_PREFIX: name prefix of the per-connection roles.
-
-    Returns "" (every connection role rejected, fail closed) unless it is a non-empty IAM role-name string.
-    """
-    prefix = read_env(ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX)
-    if IAM_ROLE_NAME_PATTERN.fullmatch(prefix):
-        return prefix
-    log_bad_setting(context, ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX, "every connection role will be rejected")
-    return ""
+def read_assume_role_duration_seconds(context):
+    """CDX_ASSUME_ROLE_DURATION_SECONDS for both hops: an integer within the STS role-chaining bounds, else None."""
+    raw = read_env(ENV_CDX_ASSUME_ROLE_DURATION_SECONDS)
+    if raw.isascii() and raw.isdigit() and MIN_ASSUME_ROLE_SECONDS <= int(raw) <= MAX_CHAINED_ASSUME_ROLE_SECONDS:
+        return int(raw)
+    log_bad_setting(context, ENV_CDX_ASSUME_ROLE_DURATION_SECONDS, "every assume-role is refused")
+    return None
 
 
 def set_cdx_role_config(context):
     """Read and validate the per-connection role settings once, at cold start (see AuthLibrary).
 
-    Every value comes from the deploy env; none falls back to a value in code.
+    Every value comes from the deploy env; none falls back to a value in code or is derived from another
+    setting. A missing or invalid value is logged once here at ERROR, naming its env var, and fails closed:
+    - CDX_AWS_ACCOUNT_ID, CDX_CUSTOMER_CONNECTION_ROLE_PREFIX: "", so every connection role is rejected.
+    - CDX_ASSUME_ROLE_DURATION_SECONDS, CDX_ROLE_SESSION_NAME, CDX_STS_REGION: None / "", so every assume-role
+      is refused with a CdxConfigError naming the variable.
     """
+    rejected = "every connection role will be rejected"
+    refused = "every assume-role is refused"
     context.common_role_allowed = read_common_role_allowed(context)
-    context.cdx_aws_account_id = read_cdx_aws_account_id(context)
-    context.cdx_connection_role_prefix = read_connection_role_prefix(context)
+    context.cdx_aws_account_id = read_valid_setting(context, ENV_CDX_AWS_ACCOUNT_ID, AWS_ACCOUNT_ID_PATTERN, rejected)
+    context.cdx_connection_role_prefix = read_valid_setting(
+        context, ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX, IAM_ROLE_NAME_PATTERN, rejected,
+    )
+    context.assume_role_duration_seconds = read_assume_role_duration_seconds(context)
+    context.cdx_role_session_name = read_valid_setting(
+        context, ENV_CDX_ROLE_SESSION_NAME, ROLE_SESSION_NAME_PATTERN, refused,
+    )
+    context.sts_region = read_valid_setting(context, ENV_CDX_STS_REGION, AWS_REGION_PATTERN, refused)
     context.logger.info(
         "Cloudanix role settings",
         extra={
             "common_role_allowed": context.common_role_allowed,
             "cdx_aws_account_id": context.cdx_aws_account_id,
             "cdx_connection_role_prefix": context.cdx_connection_role_prefix,
+            "assume_role_duration_seconds": context.assume_role_duration_seconds,
+            "cdx_role_session_name": context.cdx_role_session_name,
+            "sts_region": context.sts_region,
         },
     )
 

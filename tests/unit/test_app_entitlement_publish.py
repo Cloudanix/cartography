@@ -37,6 +37,7 @@ def _context(allowed):
     return MagicMock(
         app_env="PRODUCTION", cross_account_role_arn=f"arn:aws:iam::{ACCOUNT}:role/common-role",
         cdx_aws_account_id=ACCOUNT, cdx_connection_role_prefix="cdx-customer-conn-", common_role_allowed=allowed,
+        assume_role_duration_seconds=1800, cdx_role_session_name="configured-session", sts_region="eu-west-1",
     )
 
 

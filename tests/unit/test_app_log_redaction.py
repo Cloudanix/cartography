@@ -73,6 +73,7 @@ def test_role_rejection_is_one_error_event_with_identifiers(monkeypatch):
         app_env="PRODUCTION", cross_account_role_arn="arn:aws:iam::123456789012:role/common-role",
         cdx_aws_account_id="123456789012", cdx_connection_role_prefix="cdx-customer-conn-",
         common_role_allowed=False,
+        assume_role_duration_seconds=1800, cdx_role_session_name="configured-session", sts_region="eu-west-1",
     )
     with patch("libraries.authlibrary.boto3.client") as client, patch("app.SNSLibrary") as sns:
         app.process_request(context, dict(REQUEST, cdxCustomerAssumeRoleArn=None))
@@ -92,6 +93,7 @@ def test_sts_failure_is_one_error_event(monkeypatch):
     context = MagicMock(
         app_env="PRODUCTION", cross_account_role_arn="", cdx_aws_account_id="123456789012",
         cdx_connection_role_prefix="cdx-customer-conn-", common_role_allowed=True,
+        assume_role_duration_seconds=1800, cdx_role_session_name="configured-session", sts_region="eu-west-1",
     )
     error = ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, "AssumeRole")
     with patch("libraries.authlibrary.boto3.client") as client, patch("app.SNSLibrary"):

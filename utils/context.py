@@ -124,6 +124,9 @@ class AppContext:
         # a context that never read them accepts no Cloudanix role (fail closed).
         self.cdx_aws_account_id = ""
         self.cdx_connection_role_prefix = ""
+        self.assume_role_duration_seconds = None
+        self.cdx_role_session_name = ""
+        self.sts_region = ""
         self.common_role_allowed = False
         self.sns_offline_url = sns_offline_url
 
