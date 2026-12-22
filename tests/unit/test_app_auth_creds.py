@@ -38,8 +38,36 @@ def _assume_role_params(get_creds, request):
 COMMON_ROLE = "arn:aws:iam::123456789012:role/common-role"
 
 
+@pytest.fixture(autouse=True)
+def _valid_role_env(monkeypatch):
+    """Every role setting valid; a test overrides the one it is about."""
+    monkeypatch.setenv("CDX_AWS_ACCOUNT_ID", ACCOUNT)
+    monkeypatch.setenv("CDX_COMMON_ROLE_ALLOWED", "true")
+    monkeypatch.setenv("CDX_CUSTOMER_CONNECTION_ROLE_PREFIX", "cdx-customer-conn-")
+
+
 def _logged_env_vars(context):
     return [call.kwargs["extra"]["env_var"] for call in context.logger.error.call_args_list]
+
+
+def test_configured_prefix_is_read(monkeypatch):
+    monkeypatch.setenv("CDX_CUSTOMER_CONNECTION_ROLE_PREFIX", " team-conn- ")
+    context = MagicMock()
+    app.set_cdx_role_config(context)
+    assert context.cdx_connection_role_prefix == "team-conn-"
+    context.logger.error.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", "cdx/conn-", "cdx conn-", "cdx-\nconn-", "cdx-cönn-", "cdx-conn-*"])
+def test_missing_or_invalid_prefix_fails_closed(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("CDX_CUSTOMER_CONNECTION_ROLE_PREFIX", raising=False)
+    else:
+        monkeypatch.setenv("CDX_CUSTOMER_CONNECTION_ROLE_PREFIX", value)
+    context = MagicMock()
+    app.set_cdx_role_config(context)
+    assert context.cdx_connection_role_prefix == ""
+    assert _logged_env_vars(context) == ["CDX_CUSTOMER_CONNECTION_ROLE_PREFIX"]
 
 
 @pytest.mark.parametrize(

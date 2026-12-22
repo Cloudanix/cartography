@@ -13,12 +13,17 @@ from utils.errors import classify_error
 # Env var names, not config: the deploy env ymls set these names.
 ENV_CDX_AWS_ACCOUNT_ID = "CDX_AWS_ACCOUNT_ID"
 ENV_CDX_COMMON_ROLE_ALLOWED = "CDX_COMMON_ROLE_ALLOWED"
+ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX = "CDX_CUSTOMER_CONNECTION_ROLE_PREFIX"
 
 # AWS contract, not config: an AWS account id is exactly 12 digits.
 AWS_ACCOUNT_ID_PATTERN = re.compile(r"[0-9]{12}")
 # Flag contract, not config: only this value of CDX_COMMON_ROLE_ALLOWED (trimmed, any case) turns the common
 # role off; any other value, a typo included, keeps today's path.
 COMMON_ROLE_OFF_VALUE = "false"
+# IAM contract, not config: a role name (so its prefix) uses only these characters.
+IAM_ROLE_NAME_PATTERN = re.compile(r"[\w+=,.@-]+", re.ASCII)
+# Console contract, not config: a connection role name ends in the source id_string, lower-case a-z0-9.
+CONNECTION_ROLE_ID_PATTERN = "[a-z0-9]+"
 
 CDX_ROLE_SESSION_NAME = "cdx-cross-account-session-cartography"
 # Both hops are role chaining (the worker's own credentials are a role session), which AWS caps at one
@@ -62,20 +67,24 @@ class AuthLibrary:
 
     def _is_connection_role(self, arn) -> bool:
         account_id = self.context.cdx_aws_account_id
-        if not account_id or not isinstance(arn, str):
-            return False  # fail closed: without the account id no connection role can be trusted
-        # fullmatch, not "$": "$" also matches before a trailing newline.
-        pattern = rf"arn:aws:iam::{re.escape(account_id)}:role/cdx-customer-conn-[a-z0-9]+"
+        prefix = self.context.cdx_connection_role_prefix
+        if not account_id or not prefix or not isinstance(arn, str):
+            return False  # fail closed: without the account id and prefix no connection role can be trusted
+        # fullmatch, not "$": "$" also matches before a trailing newline. Both values are escaped: a "." or "+"
+        # in them is literal, never a regex operator.
+        pattern = rf"arn:aws:iam::{re.escape(account_id)}:role/{re.escape(prefix)}{CONNECTION_ROLE_ID_PATTERN}"
         return re.fullmatch(pattern, arn) is not None
 
     def _rejection_reason(self, requested) -> str:
         if not self.context.cdx_aws_account_id:
             return f"{ENV_CDX_AWS_ACCOUNT_ID} is missing or invalid, so no connection role can be validated"
+        if not self.context.cdx_connection_role_prefix:
+            return f"{ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX} is missing or invalid, so no connection role is accepted"
         if not self.context.common_role_allowed:
-            return f"a cdx-customer-conn role is required ({ENV_CDX_COMMON_ROLE_ALLOWED}=false)"
+            return f"a connection role is required ({ENV_CDX_COMMON_ROLE_ALLOWED}=false)"
         if requested in (None, ""):
             return "no role in the request and no common role configured"
-        return "role is neither a cdx-customer-conn role of the Cloudanix account nor the common role"
+        return "role is neither a connection role of the Cloudanix account nor the common role"
 
     def _get_cross_account_session(self, cdx_role_arn: str) -> Session:
         """Assume the Cloudanix-account role using the worker's default credentials.

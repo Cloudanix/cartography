@@ -123,6 +123,7 @@ class AppContext:
         # Per-connection role settings, set from env in app.set_cdx_role_config. Empty / off until then, so
         # a context that never read them accepts no Cloudanix role (fail closed).
         self.cdx_aws_account_id = ""
+        self.cdx_connection_role_prefix = ""
         self.common_role_allowed = False
         self.sns_offline_url = sns_offline_url
 

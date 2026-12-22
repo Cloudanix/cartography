@@ -16,6 +16,8 @@ from libraries.authlibrary import AWS_ACCOUNT_ID_PATTERN
 from libraries.authlibrary import COMMON_ROLE_OFF_VALUE
 from libraries.authlibrary import ENV_CDX_AWS_ACCOUNT_ID
 from libraries.authlibrary import ENV_CDX_COMMON_ROLE_ALLOWED
+from libraries.authlibrary import ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX
+from libraries.authlibrary import IAM_ROLE_NAME_PATTERN
 from libraries.snslibrary import SNSLibrary
 from libraries.sqslibrary import SQSLibrary
 from utils.context import AppContext
@@ -74,6 +76,18 @@ def read_cdx_aws_account_id(context) -> str:
     return ""
 
 
+def read_connection_role_prefix(context) -> str:
+    """CDX_CUSTOMER_CONNECTION_ROLE_PREFIX: name prefix of the per-connection roles.
+
+    Returns "" (every connection role rejected, fail closed) unless it is a non-empty IAM role-name string.
+    """
+    prefix = read_env(ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX)
+    if IAM_ROLE_NAME_PATTERN.fullmatch(prefix):
+        return prefix
+    log_bad_setting(context, ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX, "every connection role will be rejected")
+    return ""
+
+
 def set_cdx_role_config(context):
     """Read and validate the per-connection role settings once, at cold start (see AuthLibrary).
 
@@ -81,9 +95,14 @@ def set_cdx_role_config(context):
     """
     context.common_role_allowed = read_common_role_allowed(context)
     context.cdx_aws_account_id = read_cdx_aws_account_id(context)
+    context.cdx_connection_role_prefix = read_connection_role_prefix(context)
     context.logger.info(
         "Cloudanix role settings",
-        extra={"common_role_allowed": context.common_role_allowed, "cdx_aws_account_id": context.cdx_aws_account_id},
+        extra={
+            "common_role_allowed": context.common_role_allowed,
+            "cdx_aws_account_id": context.cdx_aws_account_id,
+            "cdx_connection_role_prefix": context.cdx_connection_role_prefix,
+        },
     )
 
 

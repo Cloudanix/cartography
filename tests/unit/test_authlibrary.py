@@ -10,6 +10,7 @@ from utils.errors import AWSRequestError
 from utils.errors import CdxRoleError
 
 ACCOUNT = "123456789012"
+PREFIX = "cdx-customer-conn-"
 CONNECTION = f"arn:aws:iam::{ACCOUNT}:role/cdx-customer-conn-abc123"
 COMMON = f"arn:aws:iam::{ACCOUNT}:role/common-role"
 CUSTOMER_ROLE = "arn:aws:iam::111111111111:role/customer"
@@ -33,8 +34,13 @@ INVALID = [
 ]
 
 
-def _context(allowed=True, account=ACCOUNT, common=COMMON):
-    return MagicMock(cross_account_role_arn=common, cdx_aws_account_id=account, common_role_allowed=allowed)
+def _context(allowed=True, account=ACCOUNT, common=COMMON, prefix=PREFIX):
+    return MagicMock(
+        cross_account_role_arn=common,
+        cdx_aws_account_id=account,
+        cdx_connection_role_prefix=prefix,
+        common_role_allowed=allowed,
+    )
 
 
 def _creds(expiration=None):
@@ -91,6 +97,31 @@ def test_connection_role_rejected_without_account_id(allowed):
     context = _context(allowed=allowed, account="")
     with pytest.raises(CdxRoleError, match="CDX_AWS_ACCOUNT_ID"):
         AuthLibrary(context).resolve_cdx_role_arn(CONNECTION)
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_connection_role_rejected_without_prefix(allowed):
+    context = _context(allowed=allowed, prefix="")
+    with pytest.raises(CdxRoleError, match="CDX_CUSTOMER_CONNECTION_ROLE_PREFIX"):
+        AuthLibrary(context).resolve_cdx_role_arn(CONNECTION)
+
+
+def test_connection_role_uses_the_configured_prefix():
+    context = _context(prefix="team-conn-")
+    role = f"arn:aws:iam::{ACCOUNT}:role/team-conn-abc123"
+    assert AuthLibrary(context).resolve_cdx_role_arn(role) == role
+    with pytest.raises(CdxRoleError):
+        AuthLibrary(context).resolve_cdx_role_arn(CONNECTION)  # another prefix
+
+
+@pytest.mark.parametrize("lookalike", ["cdxXconnYabc123", "cdx.connabc123"])
+def test_regex_metacharacters_in_the_prefix_are_literal(lookalike):
+    # "." and "+" are valid in IAM role names; unescaped they would be regex operators.
+    context = _context(prefix="cdx.conn+")
+    allowed = f"arn:aws:iam::{ACCOUNT}:role/cdx.conn+abc123"
+    assert AuthLibrary(context).resolve_cdx_role_arn(allowed) == allowed
+    with pytest.raises(CdxRoleError):
+        AuthLibrary(context).resolve_cdx_role_arn(f"arn:aws:iam::{ACCOUNT}:role/{lookalike}")
 
 
 def test_missing_value_fails_when_no_common_role_configured():
