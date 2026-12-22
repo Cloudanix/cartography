@@ -14,15 +14,20 @@ from sentry_sdk.types import Hint
 # Set traces_sample_rate to 1.0 to capture 100% of transactions for performance monitoring.
 TRACES_SAMPLE_RATE = 0.1
 FILTERED = "[Filtered]"
-# A key whose lowercased name contains any of these is treated as a credential.
+# A key whose normalized name (lowercase, no "_" or "-") contains any of these is treated as a
+# credential. Written without separators so snake_case, kebab-case and the PascalCase keys AWS and
+# Azure responses use (PrivateKey, ConnectionString) all match.
 SENSITIVE_KEY_PARTS = (
     "token",
     "password",
+    "passwd",
     "secret",
     "apikey",
-    "api_key",
-    "access_key",
-    "private_key",
+    "accesskey",
+    "privatekey",
+    "keymaterial",
+    "connectionstring",
+    "accountkey",
     "credential",
     "session",
     "cookie",
@@ -35,8 +40,8 @@ SCRUBBED_EVENT_SECTIONS = ("extra", "contexts", "request", "tags", "user")
 
 def is_sensitive_key(key: str) -> bool:
     """Return True when a mapping key names a credential-like value."""
-    lowered = key.lower()
-    return any(part in lowered for part in SENSITIVE_KEY_PARTS)
+    normalized = key.lower().replace("_", "").replace("-", "")
+    return any(part in normalized for part in SENSITIVE_KEY_PARTS)
 
 
 def scrub(value: Any) -> Any:

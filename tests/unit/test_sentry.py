@@ -123,6 +123,24 @@ def test_tags_and_breadcrumbs_scrubbed(transport):
     assert PLANTED_VALUE.encode() not in sent
 
 
+def test_scrub_matches_pascal_case_keys_at_any_depth():
+    value = {
+        "context": {
+            "KeyPair": {"PrivateKey": PLANTED_VALUE, "Name": "keep"},
+            "Storage": [{"ConnectionString": PLANTED_VALUE, "AccountKey": PLANTED_VALUE}],
+            "AccessKey": PLANTED_VALUE,
+            "KeyMaterial": PLANTED_VALUE,
+            "db-passwd": PLANTED_VALUE,
+        },
+    }
+
+    scrubbed = scrub(value)
+
+    assert PLANTED_VALUE not in repr(scrubbed)
+    assert scrubbed["context"]["KeyPair"] == {"PrivateKey": FILTERED, "Name": "keep"}
+    assert scrubbed["context"]["Storage"] == [{"ConnectionString": FILTERED, "AccountKey": FILTERED}]
+
+
 def test_scrub_nested_and_does_not_mutate():
     value = {"a": [{"ClientSecret": "x"}], "b": ("y", {"token": "z"}), "id": "keep"}
 
