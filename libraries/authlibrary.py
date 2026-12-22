@@ -10,6 +10,16 @@ from botocore.exceptions import ClientError
 from utils.errors import CdxRoleError
 from utils.errors import classify_error
 
+# Env var names, not config: the deploy env ymls set these names.
+ENV_CDX_AWS_ACCOUNT_ID = "CDX_AWS_ACCOUNT_ID"
+ENV_CDX_COMMON_ROLE_ALLOWED = "CDX_COMMON_ROLE_ALLOWED"
+
+# AWS contract, not config: an AWS account id is exactly 12 digits.
+AWS_ACCOUNT_ID_PATTERN = re.compile(r"[0-9]{12}")
+# Flag contract, not config: only this value of CDX_COMMON_ROLE_ALLOWED (trimmed, any case) turns the common
+# role off; any other value, a typo included, keeps today's path.
+COMMON_ROLE_OFF_VALUE = "false"
+
 CDX_ROLE_SESSION_NAME = "cdx-cross-account-session-cartography"
 # Both hops are role chaining (the worker's own credentials are a role session), which AWS caps at one
 # hour, and connection roles are created with a one-hour max session. Asking for more fails.
@@ -60,9 +70,9 @@ class AuthLibrary:
 
     def _rejection_reason(self, requested) -> str:
         if not self.context.cdx_aws_account_id:
-            return "CDX_AWS_ACCOUNT_ID is not set, so no connection role can be validated"
+            return f"{ENV_CDX_AWS_ACCOUNT_ID} is missing or invalid, so no connection role can be validated"
         if not self.context.common_role_allowed:
-            return "a cdx-customer-conn role is required (CDX_COMMON_ROLE_ALLOWED=false)"
+            return f"a cdx-customer-conn role is required ({ENV_CDX_COMMON_ROLE_ALLOWED}=false)"
         if requested in (None, ""):
             return "no role in the request and no common role configured"
         return "role is neither a cdx-customer-conn role of the Cloudanix account nor the common role"
