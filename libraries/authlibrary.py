@@ -11,6 +11,9 @@ from utils.errors import CdxRoleError
 from utils.errors import classify_error
 
 CDX_ROLE_SESSION_NAME = "cdx-cross-account-session-cartography"
+# Both hops are role chaining (the worker's own credentials are a role session), which AWS caps at one
+# hour, and connection roles are created with a one-hour max session. Asking for more fails.
+SESSION_SECONDS = 3600
 
 
 class AuthLibrary:
@@ -73,6 +76,7 @@ class AuthLibrary:
         response = sts_client.assume_role(
             RoleArn=cdx_role_arn,
             RoleSessionName=CDX_ROLE_SESSION_NAME,
+            DurationSeconds=SESSION_SECONDS,
         )
         return Session(
             aws_access_key_id=response["Credentials"]["AccessKeyId"],
@@ -113,26 +117,15 @@ class AuthLibrary:
                 ExternalId=args["customer_external_id"],
                 RoleArn=args["customer_role_arn"],
                 RoleSessionName=args["customer_role_session_name"],
-                DurationSeconds=3600 * 4,
+                DurationSeconds=SESSION_SECONDS,
             )
-
         except ClientError as e:
-            error_code = e.response.get("Error", {}).get("Code", "")
-            # For permission/auth errors, fail immediately — retrying won't help
-            if error_code in ("AccessDenied", "AccessDeniedException", "InvalidClientTokenId", "ExpiredTokenException"):
-                raise classify_error(self.context.logger, e, "Failed to assume role")
-
-            # For other errors (e.g., DurationSeconds exceeds MaxSessionDuration), retry with 1 hour
-            try:
-                response = sts_client.assume_role(
-                    ExternalId=args["customer_external_id"],
-                    RoleArn=args["customer_role_arn"],
-                    RoleSessionName=args["customer_role_session_name"],
-                    DurationSeconds=3600,
-                )
-
-            except ClientError as e:
-                raise classify_error(self.context.logger, e, "Failed to assume role")
+            raise classify_error(
+                self.context.logger,
+                e,
+                "Failed to assume role",
+                extra={**log_context, "cdx_role_arn": cdx_role_arn, "customer_role_arn": args.get("customer_role_arn")},
+            )
 
         return {
             "aws_access_key_id": response["Credentials"]["AccessKeyId"],

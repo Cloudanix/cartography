@@ -2,8 +2,11 @@ from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
+from botocore.exceptions import ClientError
 
 from libraries.authlibrary import AuthLibrary
+from utils.errors import AWSPermissionError
+from utils.errors import AWSRequestError
 from utils.errors import CdxRoleError
 
 ACCOUNT = "123456789012"
@@ -156,3 +159,32 @@ def test_external_id_never_logged(requested):
     logged = [str(c) for c in context.logger.mock_calls]
     assert logged
     assert not any(EXTERNAL_ID in line for line in logged)
+
+
+def test_both_hops_request_at_most_one_hour():
+    context = _context()
+    auth = AuthLibrary(context)
+    with patch("libraries.authlibrary.boto3.client") as client, patch("libraries.authlibrary.Session") as session:
+        client.return_value.assume_role.return_value = _creds()
+        customer_sts = session.return_value.client.return_value
+        customer_sts.assume_role.return_value = _creds("x")
+        auth.assume_role(_args(CONNECTION))
+    assert client.return_value.assume_role.call_args.kwargs["DurationSeconds"] == 3600
+    customer_sts.assume_role.assert_called_once()
+    assert customer_sts.assume_role.call_args.kwargs["DurationSeconds"] == 3600
+
+
+@pytest.mark.parametrize("code", ["AccessDenied", "ValidationError"])
+def test_customer_hop_failure_is_not_retried(code):
+    context = _context()
+    auth = AuthLibrary(context)
+    error = ClientError({"Error": {"Code": code, "Message": "denied"}}, "AssumeRole")
+    with patch.object(auth, "_get_cross_account_session") as get_session:
+        customer_sts = get_session.return_value.client.return_value
+        customer_sts.assume_role.side_effect = error
+        with pytest.raises((AWSPermissionError, AWSRequestError)):
+            auth.assume_role(_args(CONNECTION))
+    customer_sts.assume_role.assert_called_once()
+    extra = context.logger.exception.call_args.kwargs["extra"]
+    assert extra["cdx_role_arn"] == CONNECTION
+    assert EXTERNAL_ID not in str(context.logger.mock_calls)
