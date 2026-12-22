@@ -124,6 +124,32 @@ def test_role_rejection_is_published_to_the_topic_the_success_path_uses(monkeypa
         assert payload["params"]["sessionString"] == "session-1"
 
 
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "cdx_aws_account_id", "cdx_connection_role_prefix", "assume_role_duration_seconds",
+        "cdx_role_session_name", "sts_region",
+    ],
+)
+def test_invalid_setting_keeps_the_message_on_the_queue(monkeypatch, setting):
+    _neo4j_env(monkeypatch)
+    context = MagicMock(
+        app_env="PRODUCTION", cross_account_role_arn="", cdx_aws_account_id="123456789012",
+        cdx_connection_role_prefix="cdx-customer-conn-", common_role_allowed=True,
+        assume_role_duration_seconds=1800, cdx_role_session_name="configured-session", sts_region="eu-west-1",
+    )
+    setattr(context, setting, "")
+    message = {"Body": json.dumps(REQUEST), "ReceiptHandle": "h", "MessageId": "m-1"}
+    with patch("libraries.authlibrary.boto3.client") as client, patch("app.SNSLibrary") as sns, \
+            patch("app.SQSLibrary") as sqs:
+        app.process_message(context, message)
+    client.assert_not_called()
+    sns.return_value.publish.assert_not_called()
+    sqs.return_value.delete_message.assert_not_called()
+    assert context.logger.error.call_args.args[0] == "Error processing message"
+    _assert_no_secrets(context)
+
+
 def test_sts_failure_is_one_error_event(monkeypatch):
     _neo4j_env(monkeypatch)
     context = MagicMock(

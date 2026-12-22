@@ -53,6 +53,7 @@ class AuthLibrary:
             common role when the request sends nothing (older consoles) or names the common role.
         :raises CdxRoleError: for anything else. Never falls back silently: a source whose role is wrong must
             fail visibly, not run under another role.
+        :raises CdxConfigError: when the account id or prefix setting is missing, so no role can be validated.
         """
         if self._is_connection_role(requested):
             return requested
@@ -72,7 +73,9 @@ class AuthLibrary:
                 "common_role_allowed": self.context.common_role_allowed,
             },
         )
-        raise CdxRoleError(f"No usable Cloudanix role for this source: {reason}")
+        settings_present = self.context.cdx_aws_account_id and self.context.cdx_connection_role_prefix
+        error_class = CdxRoleError if settings_present else CdxConfigError
+        raise error_class(f"No usable Cloudanix role for this source: {reason}")
 
     def _is_connection_role(self, arn) -> bool:
         account_id = self.context.cdx_aws_account_id
@@ -98,8 +101,8 @@ class AuthLibrary:
     def _require_assume_settings(self):
         """Refuse to assume any role while a setting read at cold start is missing or invalid.
 
-        :raises CdxConfigError: naming the env var. Not logged again here: set_cdx_role_config logged it once at
-            ERROR, and a CdxRoleError reaches the request log at INFO (see app.report_auth_failure).
+        :raises CdxConfigError: naming the env var. Not logged here: set_cdx_role_config logged it at cold start
+            and app.process_message logs the failed message.
         """
         for name, value in (
             (ENV_CDX_ASSUME_ROLE_DURATION_SECONDS, self.context.assume_role_duration_seconds),

@@ -103,14 +103,14 @@ def test_invalid_value_fails_and_never_falls_back(allowed, requested):
 @pytest.mark.parametrize("allowed", [True, False])
 def test_connection_role_rejected_without_account_id(allowed):
     context = _context(allowed=allowed, account="")
-    with pytest.raises(CdxRoleError, match="CDX_AWS_ACCOUNT_ID"):
+    with pytest.raises(CdxConfigError, match="CDX_AWS_ACCOUNT_ID"):
         AuthLibrary(context).resolve_cdx_role_arn(CONNECTION)
 
 
 @pytest.mark.parametrize("allowed", [True, False])
 def test_connection_role_rejected_without_prefix(allowed):
     context = _context(allowed=allowed, prefix="")
-    with pytest.raises(CdxRoleError, match="CDX_CUSTOMER_CONNECTION_ROLE_PREFIX"):
+    with pytest.raises(CdxConfigError, match="CDX_CUSTOMER_CONNECTION_ROLE_PREFIX"):
         AuthLibrary(context).resolve_cdx_role_arn(CONNECTION)
 
 

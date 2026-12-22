@@ -30,6 +30,7 @@ from libraries.sqslibrary import SQSLibrary
 from utils.context import AppContext
 from utils.errors import AWSPermissionError
 from utils.errors import AWSRequestError
+from utils.errors import CdxConfigError
 from utils.errors import CdxRoleError
 from utils.errors import ServerError
 from utils.logger import get_logger
@@ -95,7 +96,9 @@ def set_cdx_role_config(context):
     setting. A missing or invalid value is logged once here at ERROR, naming its env var, and fails closed:
     - CDX_AWS_ACCOUNT_ID, CDX_CUSTOMER_CONNECTION_ROLE_PREFIX: "", so every connection role is rejected.
     - CDX_ASSUME_ROLE_DURATION_SECONDS, CDX_ROLE_SESSION_NAME, CDX_STS_REGION: None / "", so every assume-role
-      is refused with a CdxConfigError naming the variable.
+      is refused.
+    Each refusal is a CdxConfigError naming the variable; process_request lets it through, so the message is
+    redelivered instead of consumed.
     """
     rejected = "every connection role will be rejected"
     refused = "every assume-role is refused"
@@ -198,6 +201,10 @@ def process_request(context, args, retry=0):
             creds = None
             try:
                 creds = get_auth_creds(context, args)
+
+            except CdxConfigError:
+                # Our deployment is wrong, not this request: raise, so the message stays on the queue.
+                raise
 
             except Exception as e:
                 report_auth_failure(context, args, e)
