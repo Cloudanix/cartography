@@ -145,7 +145,7 @@ def test_missing_or_invalid_prefix_fails_closed(monkeypatch, value):
 
 @pytest.mark.parametrize(
     "env, expected",
-    [("true", True), ("TRUE", True), ("yes", True), ("false", False), ("False", False), (" FALSE ", False)],
+    [("true", True), ("TRUE", True), (" true ", True), ("false", False), ("False", False), (" FALSE ", False)],
 )
 def test_common_role_flag_only_off_for_literal_false(monkeypatch, env, expected):
     monkeypatch.setenv("CDX_COMMON_ROLE_ALLOWED", env)
@@ -157,8 +157,8 @@ def test_common_role_flag_only_off_for_literal_false(monkeypatch, env, expected)
     context.logger.error.assert_not_called()
 
 
-@pytest.mark.parametrize("env", [None, "", "  "])
-def test_missing_common_role_flag_is_logged_and_keeps_the_common_role(monkeypatch, env):
+@pytest.mark.parametrize("env", [None, "", "  ", "0", "no", "off", "flase", "yes"])
+def test_missing_or_unknown_common_role_flag_is_logged_and_keeps_the_common_role(monkeypatch, env):
     if env is None:
         monkeypatch.delenv("CDX_COMMON_ROLE_ALLOWED", raising=False)
     else:

@@ -72,7 +72,8 @@ ENV CDX_DEFAULT_REGION=$ARG_CDX_DEFAULT_REGION
 ARG ARG_CDX_CROSS_ACCOUNT_ROLE_ARN=""
 ENV CDX_CROSS_ACCOUNT_ROLE_ARN=$ARG_CDX_CROSS_ACCOUNT_ROLE_ARN
 # Per-connection Cloudanix role settings (see app.set_cdx_role_config). No defaults here: every value comes
-# from the deploy env yml as a build arg, and a missing one fails closed at cold start.
+# from the deploy env yml as a build arg. A missing or invalid one is logged at cold start and fails closed,
+# except CDX_COMMON_ROLE_ALLOWED: anything but "false" keeps the common role allowed.
 ARG ARG_CDX_AWS_ACCOUNT_ID=""
 ENV CDX_AWS_ACCOUNT_ID=$ARG_CDX_AWS_ACCOUNT_ID
 ARG ARG_CDX_COMMON_ROLE_ALLOWED=""

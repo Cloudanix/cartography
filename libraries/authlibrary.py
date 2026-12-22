@@ -21,8 +21,9 @@ ENV_CDX_STS_REGION = "CDX_STS_REGION"
 
 # AWS contract, not config: an AWS account id is exactly 12 digits.
 AWS_ACCOUNT_ID_PATTERN = re.compile(r"[0-9]{12}")
-# Flag contract, not config: only this value of CDX_COMMON_ROLE_ALLOWED (trimmed, any case) turns the common
-# role off; any other value, a typo included, keeps today's path.
+# Flag contract, not config: the two values of CDX_COMMON_ROLE_ALLOWED (trimmed, any case). Only "false" turns
+# the common role off; any other value, a typo included, keeps today's path and is logged at ERROR.
+COMMON_ROLE_ON_VALUE = "true"
 COMMON_ROLE_OFF_VALUE = "false"
 # IAM contract, not config: a role name (so its prefix) uses only these characters.
 IAM_ROLE_NAME_PATTERN = re.compile(r"[\w+=,.@-]+", re.ASCII)

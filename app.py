@@ -15,6 +15,7 @@ from libraries.authlibrary import AuthLibrary
 from libraries.authlibrary import AWS_ACCOUNT_ID_PATTERN
 from libraries.authlibrary import AWS_REGION_PATTERN
 from libraries.authlibrary import COMMON_ROLE_OFF_VALUE
+from libraries.authlibrary import COMMON_ROLE_ON_VALUE
 from libraries.authlibrary import ENV_CDX_ASSUME_ROLE_DURATION_SECONDS
 from libraries.authlibrary import ENV_CDX_AWS_ACCOUNT_ID
 from libraries.authlibrary import ENV_CDX_COMMON_ROLE_ALLOWED
@@ -71,13 +72,12 @@ def read_common_role_allowed(context) -> bool:
     """CDX_COMMON_ROLE_ALLOWED: the cutover switch for the common role.
 
     Only the literal "false" (trimmed, any case) turns the common role off, so a typo keeps today's path.
-    Unset is the same as a typo: the deploy guard requires the key, and it is logged here so a dropped key
-    is visible.
+    Anything but "true" or "false", unset included, is logged at ERROR: a mistyped cutover must be visible.
     """
-    raw = read_env(ENV_CDX_COMMON_ROLE_ALLOWED)
-    if not raw:
+    value = read_env(ENV_CDX_COMMON_ROLE_ALLOWED).lower()
+    if value not in (COMMON_ROLE_ON_VALUE, COMMON_ROLE_OFF_VALUE):
         log_bad_setting(context, ENV_CDX_COMMON_ROLE_ALLOWED, 'common role stays allowed (only "false" turns it off)')
-    return raw.lower() != COMMON_ROLE_OFF_VALUE
+    return value != COMMON_ROLE_OFF_VALUE
 
 
 def read_assume_role_duration_seconds(context):
