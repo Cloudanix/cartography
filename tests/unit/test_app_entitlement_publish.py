@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
+from botocore.exceptions import EndpointConnectionError
 
 import app
 from utils.errors import AWSPermissionError
@@ -96,6 +97,26 @@ def test_logging_account_first_hop_access_denied_drops_logging_account():
         published = _publish(context, request)
     assert "loggingAccount" not in published
     context.logger.exception.assert_called_once()
+
+
+@pytest.mark.parametrize("key", ["externalRoleArn", "externalId"])
+def test_logging_account_without_role_or_external_id_still_publishes(key):
+    context = _context(allowed=True)
+    request = _request()
+    del request["loggingAccount"][key]
+    published = _publish(context, request)
+    assert "loggingAccount" not in published
+    context.logger.error.assert_called_once()
+    assert key in context.logger.error.call_args.args[0]
+    assert context.logger.error.call_args.kwargs["extra"]["auth_source"] == "loggingAccount"
+
+
+def test_logging_account_endpoint_error_still_publishes_and_is_logged():
+    context = _context(allowed=True)
+    error = EndpointConnectionError(endpoint_url="https://sts.example")
+    published = _publish(context, _request(), logging_side_effect=error)
+    assert "loggingAccount" not in published
+    context.logger.error.assert_called_once()  # nothing logged it where it was raised
 
 
 def test_logging_account_creds_attached_on_success():

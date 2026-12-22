@@ -8,6 +8,7 @@ import time
 import uuid
 from threading import Thread
 
+from botocore.exceptions import BotoCoreError
 from neo4j.exceptions import Neo4jError
 
 import cartography.cli
@@ -524,13 +525,14 @@ def attach_logging_account_creds(context, req):
     Without loggingAccount the IAM entitlement service reads the account's own CloudTrail, and a per-page
     failure there is caught and logged on its side, so right sizing degrades instead of breaking. Raising
     here would leave the SQS message undeleted and re-run the whole sync until the redrive limit, which
-    cannot fix a missing or wrong role. The failure itself was already logged at ERROR, with identifiers
-    (auth_source=loggingAccount), where it was raised.
+    cannot fix a missing or wrong role. A ServerError was already logged at ERROR, with identifiers
+    (auth_source=loggingAccount), where it was raised; a BotoCoreError (endpoint, timeout) is logged here.
     """
     try:
         req["loggingAccount"] = get_logging_account_auth_creds(context, req)
-    except (CdxRoleError, AWSPermissionError, AWSRequestError) as e:
-        context.logger.info(
+    except (CdxRoleError, AWSPermissionError, AWSRequestError, BotoCoreError) as e:
+        log = context.logger.info if isinstance(e, ServerError) else context.logger.error
+        log(
             "Publishing the IAM entitlement request without loggingAccount",
             extra={**request_log_context(req), "auth_source": "loggingAccount", "error": str(e)},
         )
@@ -623,6 +625,12 @@ def get_logging_account_auth_creds(context, args):
     logging_account = args.get("loggingAccount", {})
 
     if context.app_env == "PRODUCTION" or context.app_env == "DEBUG":
+        for key in ("externalRoleArn", "externalId"):
+            if not logging_account.get(key):
+                message = f"loggingAccount.{key} is missing"
+                context.logger.error(message, extra={**request_log_context(args), "auth_source": "loggingAccount"})
+                raise CdxRoleError(message)
+
         auth_params = {
             "customer_role_session_name": str(uuid.uuid4()),
             "customer_role_arn": logging_account.get("externalRoleArn"),
