@@ -16,6 +16,9 @@ from libraries.authlibrary import AuthLibrary
 from libraries.snslibrary import SNSLibrary
 from libraries.sqslibrary import SQSLibrary
 from utils.context import AppContext
+from utils.errors import AWSPermissionError
+from utils.errors import AWSRequestError
+from utils.errors import CdxRoleError
 from utils.errors import ServerError
 from utils.logger import get_logger
 
@@ -435,15 +438,35 @@ def publish_request_iam_entitlement(context, req, body):
             del req["credentials"]["expiration"]
 
         if req.get("loggingAccount"):
-            req["loggingAccount"] = get_logging_account_auth_creds(context, req)
-
-            # remove expiration (datetime field) attribute from loggingAccount creds
-            if req.get("loggingAccount", {}).get("creds", {}).get("expiration"):
-                del req["loggingAccount"]["creds"]["expiration"]
+            attach_logging_account_creds(context, req)
 
         context.logger.debug("publishing results to IAM_ENTITLEMENT_REQUEST_TOPIC")
         status = sns_helper.publish(json.dumps(req), req["iamEntitlementRequestTopic"])
         context.logger.debug(f"result published to SNS with status: {status}")
+
+
+def attach_logging_account_creds(context, req):
+    """Set req["loggingAccount"]["creds"]; on a role or STS failure drop loggingAccount instead.
+
+    Without loggingAccount the IAM entitlement service reads the account's own CloudTrail, and a per-page
+    failure there is caught and logged on its side, so right sizing degrades instead of breaking. Raising
+    here would leave the SQS message undeleted and re-run the whole sync until the redrive limit, which
+    cannot fix a missing or wrong role. The failure itself was already logged at ERROR, with identifiers
+    (auth_source=loggingAccount), where it was raised.
+    """
+    try:
+        req["loggingAccount"] = get_logging_account_auth_creds(context, req)
+    except (CdxRoleError, AWSPermissionError, AWSRequestError) as e:
+        context.logger.info(
+            "Publishing the IAM entitlement request without loggingAccount",
+            extra={**request_log_context(req), "auth_source": "loggingAccount", "error": str(e)},
+        )
+        req.pop("loggingAccount", None)
+        return
+
+    # remove expiration (datetime field) attribute from loggingAccount creds
+    if req["loggingAccount"].get("creds", {}).get("expiration"):
+        del req["loggingAccount"]["creds"]["expiration"]
 
 
 def request_log_context(args):
