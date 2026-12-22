@@ -30,8 +30,23 @@ def current_config(env):
     return "config/production.json" if env == "PRODUCTION" else "config/default.json"
 
 
+def set_cdx_role_config(context):
+    """Read the per-connection role settings (see AuthLibrary.resolve_cdx_role_arn)."""
+    # Cloudanix AWS account that owns the cdx-customer-conn-* roles; used only to validate role ARNs.
+    context.cdx_aws_account_id = os.environ.get("CDX_AWS_ACCOUNT_ID", "").strip()
+    # Cutover switch for the common role. Only the literal "false" turns it off, so a typo keeps today's path.
+    context.common_role_allowed = os.environ.get("CDX_COMMON_ROLE_ALLOWED", "true").strip().lower() != "false"
+    if not context.cdx_aws_account_id:
+        # Fail closed per request (every connection role is rejected), but say why once at startup.
+        context.logger.error(
+            "CDX_AWS_ACCOUNT_ID is not set: every cdx-customer-conn role will be rejected",
+            extra={"common_role_allowed": context.common_role_allowed},
+        )
+
+
 def set_cross_account_role(context):
     context.cross_account_role_arn = os.environ.get("CDX_CROSS_ACCOUNT_ROLE_ARN", "")
+    set_cdx_role_config(context)
     context.neo4j_uri = os.environ["CDX_APP_NEO4J_URI"]
     context.neo4j_user = os.environ["CDX_APP_NEO4J_USER"]
     context.neo4j_pwd = os.environ["CDX_APP_NEO4J_PWD"]
@@ -407,6 +422,21 @@ def publish_request_iam_entitlement(context, req, body):
         context.logger.debug(f"result published to SNS with status: {status}")
 
 
+def request_log_context(args):
+    """Identifiers of a request that are safe to log.
+
+    Never log the request itself: it carries externalId (and, outside production, static keys).
+    """
+    return {
+        "templateType": args.get("templateType"),
+        "eventId": args.get("eventId"),
+        "sessionString": args.get("sessionString"),
+        "dc": args.get("dc"),
+        "workspace": args.get("workspace"),
+        "externalRoleArn": args.get("externalRoleArn"),
+    }
+
+
 def get_auth_creds(context, args):
     auth_helper = AuthLibrary(context)
 
@@ -415,8 +445,9 @@ def get_auth_creds(context, args):
             "customer_role_session_name": args.get("sessionString"),
             "customer_role_arn": args.get("externalRoleArn"),
             "customer_external_id": args.get("externalId"),
-            # Optional CDX per-customer role that assumes the customer role; absent = default role.
+            # Cloudanix-account role of this source; validated by AuthLibrary.resolve_cdx_role_arn.
             "cdx_customer_assume_role_arn": args.get("cdxCustomerAssumeRoleArn"),
+            "log_context": {**request_log_context(args), "auth_source": "main"},
         }
 
         auth_creds = auth_helper.assume_role(auth_params)
@@ -450,6 +481,11 @@ def get_logging_account_auth_creds(context, args):
             "customer_external_id": logging_account.get("externalId"),
             # Optional CDX per-customer role that assumes the customer role; absent = default role.
             "cdx_customer_assume_role_arn": args.get("cdxCustomerAssumeRoleArn"),
+            "log_context": {
+                **request_log_context(args),
+                "auth_source": "loggingAccount",
+                "loggingAccountRoleArn": logging_account.get("externalRoleArn"),
+            },
         }
 
         auth_creds = auth_helper.assume_role(auth_params)

@@ -18,6 +18,10 @@ class AWSRequestError(ServerError):
     """Raised when any of the AWS Request fails"""
 
 
+class CdxRoleError(ServerError):
+    """Raised when a request does not name a usable Cloudanix-account role for its source"""
+
+
 class InvalidRuleError(ServerError):
     """Raised when Rule is invalid"""
 

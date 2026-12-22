@@ -120,6 +120,9 @@ class AppContext:
         self.authorization_key = authorization_key
         self.authorization_value = authorization_value
         self.cross_account_role_arn = cross_account_role_arn
+        # Per-connection role settings, set from env in app.set_cdx_role_config.
+        self.cdx_aws_account_id = ""
+        self.common_role_allowed = True
         self.sns_offline_url = sns_offline_url
 
         self.audit_sns_request_topic = audit_sns_request_topic

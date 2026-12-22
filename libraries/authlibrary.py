@@ -1,26 +1,78 @@
 # https://boto3.amazonaws.com/v1/documentation/api/latest/reference/core/session.html
 # https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/sts.html
 # https://docs.aws.amazon.com/STS/latest/APIReference/CommonErrors.html
+import re
+
 import boto3
 from boto3.session import Session
 from botocore.exceptions import ClientError
 
+from utils.errors import CdxRoleError
 from utils.errors import classify_error
+
+CDX_ROLE_SESSION_NAME = "cdx-cross-account-session-cartography"
 
 
 class AuthLibrary:
     def __init__(self, context):
         self.context = context
 
-    def _get_cross_account_session(self, cdx_customer_assume_role_arn=None) -> Session:
-        """Assume the cross-account role using the execution role's default credentials.
+    def resolve_cdx_role_arn(self, requested, log_context=None) -> str:
+        """Return the role in the Cloudanix account to assume before the customer role.
 
-        Uses the request's CDX role ARN when given, else the configured default.
+        :param requested: the request's cdxCustomerAssumeRoleArn for this source (any type; it crossed a queue).
+        :param log_context: request identifiers for the error log. Never the external ID or credentials.
+        :return: a valid per-connection role ARN, or, while CDX_COMMON_ROLE_ALLOWED is true, the configured
+            common role when the request sends nothing (older consoles) or names the common role.
+        :raises CdxRoleError: for anything else. Never falls back silently: a source whose role is wrong must
+            fail visibly, not run under another role.
+        """
+        if self._is_connection_role(requested):
+            return requested
+
+        common_role_arn = self.context.cross_account_role_arn
+        if self.context.common_role_allowed and common_role_arn and requested in (None, "", common_role_arn):
+            return common_role_arn
+
+        reason = self._rejection_reason(requested)
+        self.context.logger.error(
+            "Rejected Cloudanix role for customer source",
+            extra={
+                **(log_context or {}),
+                "reason": reason,
+                # A non-string value is logged by type only; it is not an ARN.
+                "requested_cdx_role_arn": requested if isinstance(requested, str) else type(requested).__name__,
+                "common_role_allowed": self.context.common_role_allowed,
+            },
+        )
+        raise CdxRoleError(f"No usable Cloudanix role for this source: {reason}")
+
+    def _is_connection_role(self, arn) -> bool:
+        account_id = self.context.cdx_aws_account_id
+        if not account_id or not isinstance(arn, str):
+            return False  # fail closed: without the account id no connection role can be trusted
+        # fullmatch, not "$": "$" also matches before a trailing newline.
+        pattern = rf"arn:aws:iam::{re.escape(account_id)}:role/cdx-customer-conn-[a-z0-9]+"
+        return re.fullmatch(pattern, arn) is not None
+
+    def _rejection_reason(self, requested) -> str:
+        if not self.context.cdx_aws_account_id:
+            return "CDX_AWS_ACCOUNT_ID is not set, so no connection role can be validated"
+        if not self.context.common_role_allowed:
+            return "a cdx-customer-conn role is required (CDX_COMMON_ROLE_ALLOWED=false)"
+        if requested in (None, ""):
+            return "no role in the request and no common role configured"
+        return "role is neither a cdx-customer-conn role of the Cloudanix account nor the common role"
+
+    def _get_cross_account_session(self, cdx_role_arn: str) -> Session:
+        """Assume the Cloudanix-account role using the worker's default credentials.
+
+        cdx_role_arn is already resolved by resolve_cdx_role_arn; no fallback here.
         """
         sts_client = boto3.client("sts", region_name="us-east-1")
         response = sts_client.assume_role(
-            RoleArn=cdx_customer_assume_role_arn or self.context.cross_account_role_arn,
-            RoleSessionName="cdx-cross-account-session-cartography",
+            RoleArn=cdx_role_arn,
+            RoleSessionName=CDX_ROLE_SESSION_NAME,
         )
         return Session(
             aws_access_key_id=response["Credentials"]["AccessKeyId"],
@@ -29,11 +81,23 @@ class AuthLibrary:
         )
 
     def assume_role(self, args):
-        # Use cross-account role session to assume customer role
-        cdx_customer_assume_role_arn = args.get("cdx_customer_assume_role_arn")
-        if not isinstance(cdx_customer_assume_role_arn, str):
-            cdx_customer_assume_role_arn = None
-        session = self._get_cross_account_session(cdx_customer_assume_role_arn)
+        """Assume the customer role through the source's Cloudanix-account role.
+
+        args: customer_role_arn, customer_external_id, customer_role_session_name, cdx_customer_assume_role_arn
+        (request value, may be absent) and optional log_context (request identifiers, never secrets).
+        """
+        log_context = args.get("log_context") or {}
+        cdx_role_arn = self.resolve_cdx_role_arn(args.get("cdx_customer_assume_role_arn"), log_context)
+        self.context.logger.info(
+            "Assuming customer role via Cloudanix role",
+            extra={
+                **log_context,
+                "cdx_role_arn": cdx_role_arn,
+                "cdx_role_kind": "connection" if self._is_connection_role(cdx_role_arn) else "common",
+                "customer_role_arn": args.get("customer_role_arn"),
+            },
+        )
+        session = self._get_cross_account_session(cdx_role_arn)
 
         try:
             sts_client = session.client(
