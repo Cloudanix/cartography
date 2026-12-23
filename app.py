@@ -502,17 +502,17 @@ def publish_request_iam_entitlement(context, req, body):
             attach_logging_account_creds(context, req)
 
         context.logger.debug("publishing results to IAM_ENTITLEMENT_REQUEST_TOPIC")
-        status = sns_helper.publish(json.dumps(without_external_ids(req)), req["iamEntitlementRequestTopic"])
+        status = sns_helper.publish(json.dumps(entitlement_request(req)), req["iamEntitlementRequestTopic"])
         context.logger.debug(f"result published to SNS with status: {status}")
 
 
-def without_external_ids(req):
-    """Copy of the request without externalId and loggingAccount.externalId.
+def entitlement_request(req):
+    """Copy of the request without headers, externalId and loggingAccount.externalId.
 
     The IAM entitlement service runs on the credentials published with the request and assumes no role, so
-    it never needs an external ID; don't send one over SNS.
+    it never needs an external ID or the request headers; don't send them over SNS.
     """
-    payload = {key: value for key, value in req.items() if key != "externalId"}
+    payload = {key: value for key, value in req.items() if key not in ("externalId", "headers")}
     logging_account = payload.get("loggingAccount")
     if isinstance(logging_account, dict):
         payload["loggingAccount"] = {key: value for key, value in logging_account.items() if key != "externalId"}

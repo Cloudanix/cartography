@@ -142,12 +142,17 @@ def test_unexpected_logging_account_error_still_raises():
 def test_published_request_carries_no_external_id(with_logging_role):
     context = _context(allowed=True)
     request = _request()
+    request["headers"] = {
+        "X-Cloudanix-Aws-External-Id": MAIN_EXTERNAL_ID,
+        "x-cloudanix-aws-logging-account-external-id": LOGGING_EXTERNAL_ID,
+    }
     if with_logging_role:
         request["loggingAccount"]["cdxCustomerAssumeRoleArn"] = f"arn:aws:iam::{ACCOUNT}:role/cdx-customer-conn-log1"
     published = _publish(context, request)
     raw = json.dumps(published)
     assert MAIN_EXTERNAL_ID not in raw
     assert LOGGING_EXTERNAL_ID not in raw
+    assert "headers" not in published
     assert "externalId" not in published
     assert "externalId" not in published.get("loggingAccount", {})
     # What the consumer does read is still there.
@@ -155,9 +160,10 @@ def test_published_request_carries_no_external_id(with_logging_role):
     assert published["workspace"]["account_id"] == "111111111111"
 
 
-def test_without_external_ids_leaves_the_request_untouched():
-    request = _request()
-    app.without_external_ids(request)
+def test_entitlement_request_leaves_the_request_untouched():
+    request = dict(_request(), headers={"x-cloudanix-aws-external-id": MAIN_EXTERNAL_ID})
+    app.entitlement_request(request)
+    assert request["headers"] == {"x-cloudanix-aws-external-id": MAIN_EXTERNAL_ID}
     assert request["externalId"] == MAIN_EXTERNAL_ID
     assert request["loggingAccount"]["externalId"] == LOGGING_EXTERNAL_ID
-    assert app.without_external_ids({"loggingAccount": None}) == {"loggingAccount": None}
+    assert app.entitlement_request({"loggingAccount": None}) == {"loggingAccount": None}

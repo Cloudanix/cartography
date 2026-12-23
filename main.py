@@ -602,6 +602,13 @@ def gitlab_process_request(logger, params):
     return {"status": "success"}
 
 
+def entitlement_request(params, body):
+    """Copy of the request for the IAM entitlement service, which reads accountEmail and no request header."""
+    request = {key: value for key, value in params.items() if key != "headers"}
+    request["accountEmail"] = body.get("credentials", {}).get("account_email")
+    return request
+
+
 def publish_response(logger, body, resp, params):
     if resp.get("authFailed"):
         # Do not publish a snapshot or a failure. Rails errors the inventory
@@ -662,7 +669,7 @@ def publish_response(logger, body, resp, params):
             if body.get("params", {}).get("iamEntitlementRequestTopic"):
                 status = pubsub_helper.publish(
                     os.environ["CDX_PROJECT_ID"],
-                    json.dumps(params),
+                    json.dumps(entitlement_request(params, body)),
                     body.get("params", {}).get("iamEntitlementRequestTopic"),
                 )
 
@@ -677,7 +684,7 @@ def publish_response(logger, body, resp, params):
             if body.get("params", {}).get("iamEntitlementRequestTopic"):
                 status = pubsub_helper.publish(
                     os.environ["CDX_PROJECT_ID"],
-                    json.dumps(params),
+                    json.dumps(entitlement_request(params, body)),
                     body.get("params", {}).get("iamEntitlementRequestTopic"),
                 )
 
