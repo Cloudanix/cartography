@@ -120,6 +120,14 @@ class AppContext:
         self.authorization_key = authorization_key
         self.authorization_value = authorization_value
         self.cross_account_role_arn = cross_account_role_arn
+        # Per-connection role settings, set from env in app.set_cdx_role_config. Empty / off until then, so
+        # a context that never read them accepts no Cloudanix role (fail closed).
+        self.cdx_aws_account_id = ""
+        self.cdx_connection_role_prefix = ""
+        self.assume_role_duration_seconds = None
+        self.cdx_role_session_name = ""
+        self.sts_region = ""
+        self.common_role_allowed = False
         self.sns_offline_url = sns_offline_url
 
         self.audit_sns_request_topic = audit_sns_request_topic

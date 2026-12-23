@@ -152,6 +152,12 @@ def test_scrub_matches_pascal_case_keys_at_any_depth():
     assert scrubbed["context"]["Storage"] == [{"ConnectionString": FILTERED, "AccountKey": FILTERED}]
 
 
+def test_scrub_filters_external_id_keys():
+    keys = ["externalId", "external_id", "X-Cloudanix-Aws-External-Id", "sts_externalid"]
+
+    assert scrub({key: PLANTED_VALUE for key in keys}) == {key: FILTERED for key in keys}
+
+
 def test_scrub_nested_and_does_not_mutate():
     value = {"a": [{"ClientSecret": "x"}], "b": ("y", {"token": "z"}), "id": "keep"}
 

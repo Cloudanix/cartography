@@ -8,13 +8,33 @@ import time
 import uuid
 from threading import Thread
 
+from botocore.exceptions import BotoCoreError
 from neo4j.exceptions import Neo4jError
 
 import cartography.cli
 from libraries.authlibrary import AuthLibrary
+from libraries.authlibrary import AWS_ACCOUNT_ID_PATTERN
+from libraries.authlibrary import AWS_REGION_PATTERN
+from libraries.authlibrary import COMMON_ROLE_OFF_VALUE
+from libraries.authlibrary import COMMON_ROLE_ON_VALUE
+from libraries.authlibrary import ENV_CDX_ASSUME_ROLE_DURATION_SECONDS
+from libraries.authlibrary import ENV_CDX_AWS_ACCOUNT_ID
+from libraries.authlibrary import ENV_CDX_COMMON_ROLE_ALLOWED
+from libraries.authlibrary import ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX
+from libraries.authlibrary import ENV_CDX_ROLE_SESSION_NAME
+from libraries.authlibrary import ENV_CDX_STS_REGION
+from libraries.authlibrary import IAM_ROLE_NAME_PATTERN
+from libraries.authlibrary import MAX_CHAINED_ASSUME_ROLE_SECONDS
+from libraries.authlibrary import MIN_ASSUME_ROLE_SECONDS
+from libraries.authlibrary import ROLE_SESSION_NAME_PATTERN
 from libraries.snslibrary import SNSLibrary
 from libraries.sqslibrary import SQSLibrary
 from utils.context import AppContext
+from utils.errors import AWSPermissionError
+from utils.errors import AWSRequestError
+from utils.errors import CdxConfigError
+from utils.errors import CdxRoleError
+from utils.errors import ServerError
 from utils.logger import get_logger
 
 app_init = None
@@ -30,8 +50,85 @@ def current_config(env):
     return "config/production.json" if env == "PRODUCTION" else "config/default.json"
 
 
+def read_env(name: str) -> str:
+    """Trimmed value of an env var, or "" when it is unset."""
+    return os.environ.get(name, "").strip()
+
+
+def log_bad_setting(context, name: str, effect: str):
+    """Log a missing or invalid setting once, at ERROR, naming its env var (never its value)."""
+    context.logger.error(f"{name} is missing or invalid: {effect}", extra={"env_var": name})
+
+
+def read_valid_setting(context, name: str, pattern, effect: str) -> str:
+    """Value of env var `name` when it fully matches `pattern`, else "" with one ERROR naming the variable."""
+    value = read_env(name)
+    if pattern.fullmatch(value):
+        return value
+    log_bad_setting(context, name, effect)
+    return ""
+
+
+def read_common_role_allowed(context) -> bool:
+    """CDX_COMMON_ROLE_ALLOWED: the cutover switch for the common role.
+
+    Only the literal "false" (trimmed, any case) turns the common role off, so a typo keeps today's path.
+    Anything but "true" or "false", unset included, is logged at ERROR: a mistyped cutover must be visible.
+    """
+    value = read_env(ENV_CDX_COMMON_ROLE_ALLOWED).lower()
+    if value not in (COMMON_ROLE_ON_VALUE, COMMON_ROLE_OFF_VALUE):
+        log_bad_setting(context, ENV_CDX_COMMON_ROLE_ALLOWED, 'common role stays allowed (only "false" turns it off)')
+    return value != COMMON_ROLE_OFF_VALUE
+
+
+def read_assume_role_duration_seconds(context):
+    """CDX_ASSUME_ROLE_DURATION_SECONDS for both hops: an integer within the STS role-chaining bounds, else None."""
+    raw = read_env(ENV_CDX_ASSUME_ROLE_DURATION_SECONDS)
+    if raw.isascii() and raw.isdigit() and MIN_ASSUME_ROLE_SECONDS <= int(raw) <= MAX_CHAINED_ASSUME_ROLE_SECONDS:
+        return int(raw)
+    log_bad_setting(context, ENV_CDX_ASSUME_ROLE_DURATION_SECONDS, "every assume-role is refused")
+    return None
+
+
+def set_cdx_role_config(context):
+    """Read and validate the per-connection role settings once, at cold start (see AuthLibrary).
+
+    Every value comes from the deploy env; none falls back to a value in code or is derived from another
+    setting. A missing or invalid value is logged once here at ERROR, naming its env var, and fails closed:
+    - CDX_AWS_ACCOUNT_ID, CDX_CUSTOMER_CONNECTION_ROLE_PREFIX: "", so every connection role is rejected.
+    - CDX_ASSUME_ROLE_DURATION_SECONDS, CDX_ROLE_SESSION_NAME, CDX_STS_REGION: None / "", so every assume-role
+      is refused.
+    Each refusal is a CdxConfigError naming the variable; process_request lets it through, so the message is
+    redelivered instead of consumed.
+    """
+    rejected = "every connection role will be rejected"
+    refused = "every assume-role is refused"
+    context.common_role_allowed = read_common_role_allowed(context)
+    context.cdx_aws_account_id = read_valid_setting(context, ENV_CDX_AWS_ACCOUNT_ID, AWS_ACCOUNT_ID_PATTERN, rejected)
+    context.cdx_connection_role_prefix = read_valid_setting(
+        context, ENV_CDX_CUSTOMER_CONNECTION_ROLE_PREFIX, IAM_ROLE_NAME_PATTERN, rejected,
+    )
+    context.assume_role_duration_seconds = read_assume_role_duration_seconds(context)
+    context.cdx_role_session_name = read_valid_setting(
+        context, ENV_CDX_ROLE_SESSION_NAME, ROLE_SESSION_NAME_PATTERN, refused,
+    )
+    context.sts_region = read_valid_setting(context, ENV_CDX_STS_REGION, AWS_REGION_PATTERN, refused)
+    context.logger.info(
+        "Cloudanix role settings",
+        extra={
+            "common_role_allowed": context.common_role_allowed,
+            "cdx_aws_account_id": context.cdx_aws_account_id,
+            "cdx_connection_role_prefix": context.cdx_connection_role_prefix,
+            "assume_role_duration_seconds": context.assume_role_duration_seconds,
+            "cdx_role_session_name": context.cdx_role_session_name,
+            "sts_region": context.sts_region,
+        },
+    )
+
+
 def set_cross_account_role(context):
     context.cross_account_role_arn = os.environ.get("CDX_CROSS_ACCOUNT_ROLE_ARN", "")
+    set_cdx_role_config(context)
     context.neo4j_uri = os.environ["CDX_APP_NEO4J_URI"]
     context.neo4j_user = os.environ["CDX_APP_NEO4J_USER"]
     context.neo4j_pwd = os.environ["CDX_APP_NEO4J_PWD"]
@@ -106,19 +203,25 @@ def process_request(context, args, retry=0):
             try:
                 creds = get_auth_creds(context, args)
 
+            except CdxConfigError:
+                # Our deployment is wrong, not this request: raise, so the message stays on the queue.
+                raise
+
             except Exception as e:
-                context.logger.error(
-                    f"error while getting auth creds: {e}",
-                    exc_info=True,
-                    stack_info=True,
-                    extra={"context": args},
-                )
+                report_auth_failure(context, args, e)
 
                 sns_helper = SNSLibrary(context)
-                if args.get("params", {}).get("resultTopic"):
+                result_topic = auth_failure_result_topic(args)
+                if result_topic:
                     payload = {
                         "status": "failure",
-                        "params": args.get("params"),
+                        # Like the success payload: the consumer reads the identifiers from params.
+                        "params": args.get("params") or {
+                            "sessionString": args.get("sessionString"),
+                            "eventId": args.get("eventId"),
+                            "templateType": args.get("templateType"),
+                            "workspace": args.get("workspace"),
+                        },
                         "sessionString": args.get("sessionString"),
                         "eventId": args.get("eventId"),
                         "templateType": args.get("templateType"),
@@ -136,7 +239,7 @@ def process_request(context, args, retry=0):
                     }
                     status = sns_helper.publish(
                         json.dumps(payload),
-                        args["params"]["resultTopic"],
+                        result_topic,
                     )
                     context.logger.debug(
                         f"result published to SNS with status: {status}",
@@ -271,7 +374,7 @@ def process_request(context, args, retry=0):
             f"Neo4j Error. Retry - {retry} ",
             extra={
                 "error": str(e),
-                "message": args,
+                **request_log_context(args),
             },
         )
         retry += 1
@@ -396,15 +499,94 @@ def publish_request_iam_entitlement(context, req, body):
             del req["credentials"]["expiration"]
 
         if req.get("loggingAccount"):
-            req["loggingAccount"] = get_logging_account_auth_creds(context, req)
-
-            # remove expiration (datetime field) attribute from loggingAccount creds
-            if req.get("loggingAccount", {}).get("creds", {}).get("expiration"):
-                del req["loggingAccount"]["creds"]["expiration"]
+            attach_logging_account_creds(context, req)
 
         context.logger.debug("publishing results to IAM_ENTITLEMENT_REQUEST_TOPIC")
-        status = sns_helper.publish(json.dumps(req), req["iamEntitlementRequestTopic"])
+        status = sns_helper.publish(json.dumps(without_external_ids(req)), req["iamEntitlementRequestTopic"])
         context.logger.debug(f"result published to SNS with status: {status}")
+
+
+def without_external_ids(req):
+    """Copy of the request without externalId and loggingAccount.externalId.
+
+    The IAM entitlement service runs on the credentials published with the request and assumes no role, so
+    it never needs an external ID; don't send one over SNS.
+    """
+    payload = {key: value for key, value in req.items() if key != "externalId"}
+    logging_account = payload.get("loggingAccount")
+    if isinstance(logging_account, dict):
+        payload["loggingAccount"] = {key: value for key, value in logging_account.items() if key != "externalId"}
+    return payload
+
+
+def attach_logging_account_creds(context, req):
+    """Set req["loggingAccount"]["creds"]; on a role or STS failure drop loggingAccount instead.
+
+    A dropped logging account sets req["loggingAccountError"] to the exception type name. Without it the
+    request looks like one for an account that never had a logging account, and the consumer would take the
+    missing usage data for no usage. Raising here would leave the SQS message undeleted and re-run the whole
+    sync until the redrive limit, which cannot fix a missing or wrong role. A ServerError was already logged
+    at ERROR, with identifiers (auth_source=loggingAccount), where it was raised; a BotoCoreError (endpoint,
+    timeout) is logged here.
+    """
+    try:
+        req["loggingAccount"] = get_logging_account_auth_creds(context, req)
+    except (CdxRoleError, AWSPermissionError, AWSRequestError, BotoCoreError) as e:
+        log = context.logger.info if isinstance(e, ServerError) else context.logger.error
+        log(
+            "Publishing the IAM entitlement request without loggingAccount",
+            extra={**request_log_context(req), "auth_source": "loggingAccount", "error": str(e)},
+        )
+        req.pop("loggingAccount", None)
+        req["loggingAccountError"] = type(e).__name__
+        return
+
+    # remove expiration (datetime field) attribute from loggingAccount creds
+    if req["loggingAccount"].get("creds", {}).get("expiration"):
+        del req["loggingAccount"]["creds"]["expiration"]
+
+
+def request_log_context(args):
+    """Identifiers of a request that are safe to log.
+
+    Never log the request itself: it carries externalId (and, outside production, static keys).
+    """
+    return {
+        "templateType": args.get("templateType"),
+        "eventId": args.get("eventId"),
+        "sessionString": args.get("sessionString"),
+        "dc": args.get("dc"),
+        "workspace": args.get("workspace"),
+        "externalRoleArn": args.get("externalRoleArn"),
+    }
+
+
+def auth_failure_result_topic(args):
+    """Topic that is told about an auth failure, or None.
+
+    A continuation message (pagination) carries the topic in params. A first request carries it at the top
+    level, where publish_response sends a result only for a partial or inventoryReturn run; same rule here.
+    """
+    topic = (args.get("params") or {}).get("resultTopic")
+    if topic:
+        return topic
+    if args.get("partial") or args.get("inventoryReturn"):
+        return args.get("resultTopic")
+    return None
+
+
+def report_auth_failure(context, args, error):
+    """Log a failure to get customer credentials exactly once at ERROR.
+
+    A ServerError (CdxRoleError, or an STS error through classify_error) was already logged at ERROR, with the
+    request identifiers and the role ARN, where it was raised; a second ERROR here would be a duplicate Sentry
+    event, so it is only noted at INFO.
+    """
+    message = f"error while getting auth creds: {error}"
+    if isinstance(error, ServerError):
+        context.logger.info(message, extra=request_log_context(args))
+        return
+    context.logger.error(message, exc_info=True, stack_info=True, extra=request_log_context(args))
 
 
 def get_auth_creds(context, args):
@@ -415,8 +597,9 @@ def get_auth_creds(context, args):
             "customer_role_session_name": args.get("sessionString"),
             "customer_role_arn": args.get("externalRoleArn"),
             "customer_external_id": args.get("externalId"),
-            # Optional CDX per-customer role that assumes the customer role; absent = default role.
+            # Cloudanix-account role of this source; validated by AuthLibrary.resolve_cdx_role_arn.
             "cdx_customer_assume_role_arn": args.get("cdxCustomerAssumeRoleArn"),
+            "log_context": {**request_log_context(args), "auth_source": "main"},
         }
 
         auth_creds = auth_helper.assume_role(auth_params)
@@ -444,12 +627,24 @@ def get_logging_account_auth_creds(context, args):
     logging_account = args.get("loggingAccount", {})
 
     if context.app_env == "PRODUCTION" or context.app_env == "DEBUG":
+        for key in ("externalRoleArn", "externalId"):
+            if not logging_account.get(key):
+                message = f"loggingAccount.{key} is missing"
+                context.logger.error(message, extra={**request_log_context(args), "auth_source": "loggingAccount"})
+                raise CdxRoleError(message)
+
         auth_params = {
             "customer_role_session_name": str(uuid.uuid4()),
             "customer_role_arn": logging_account.get("externalRoleArn"),
             "customer_external_id": logging_account.get("externalId"),
-            # Optional CDX per-customer role that assumes the customer role; absent = default role.
-            "cdx_customer_assume_role_arn": args.get("cdxCustomerAssumeRoleArn"),
+            # The logging account is its own source with its own connection role. Never the top-level value:
+            # that is the main source's role, which may assume only the main source's customer roles.
+            "cdx_customer_assume_role_arn": logging_account.get("cdxCustomerAssumeRoleArn"),
+            "log_context": {
+                **request_log_context(args),
+                "auth_source": "loggingAccount",
+                "loggingAccountRoleArn": logging_account.get("externalRoleArn"),
+            },
         }
 
         auth_creds = auth_helper.assume_role(auth_params)
@@ -516,7 +711,7 @@ def aws_process_cartography(event, ctx):
             "body": json.dumps(response),
         }
 
-    context.logger.debug(f"message: {json.dumps(params)}")
+    context.logger.debug("message received", extra=request_log_context(params))
 
     process_request(context, params)
 
@@ -591,8 +786,21 @@ def extend_visibility_timeout(message, receipt_handle, timeout_duration, stop_ev
         logging.error(f"Error extending visibilityTimeout: {str(e)}")
 
 
+def message_log_context(message: dict) -> dict:
+    """Identifiers of an SQS message that are safe to log (see request_log_context)."""
+    try:
+        params = json.loads(message["Body"])
+    except (KeyError, TypeError, ValueError):
+        params = None
+    if not isinstance(params, dict):
+        return {"messageId": message.get("MessageId")}
+    return {**request_log_context(params), "messageId": message.get("MessageId")}
+
+
 def process_message(context: AppContext, message: dict):
-    context.logger.debug("Processing message", extra={"message": message["Body"]})
+    # Never log message["Body"]: it carries externalId (AWS) or refreshToken (Azure).
+    log_context = message_log_context(message)
+    context.logger.debug("Processing message", extra=log_context)
 
     is_success = False
     try:
@@ -612,7 +820,7 @@ def process_message(context: AppContext, message: dict):
         params = json.loads(message["Body"])
         context.logger.debug(
             "Received",
-            extra={"message": params, "handle": receipt_handle},
+            extra={**log_context, "handle": receipt_handle},
         )
 
         process_request(context, params)
@@ -622,7 +830,7 @@ def process_message(context: AppContext, message: dict):
         context.logger.debug(
             "Message processed successfully",
             extra={
-                "message": message["Body"],
+                **log_context,
                 "handle": receipt_handle,
                 "success": is_success,
             },
@@ -633,7 +841,7 @@ def process_message(context: AppContext, message: dict):
             "Error processing message",
             extra={
                 "error": str(e),
-                "message": message["Body"],
+                **log_context,
                 "handle": message["ReceiptHandle"],
                 "success": is_success,
             },
@@ -651,7 +859,7 @@ def process_message(context: AppContext, message: dict):
                 context.logger.debug(
                     "Successfully deleted message from queue",
                     extra={
-                        "message": message["Body"],
+                        **log_context,
                         "handle": receipt_handle,
                         "status": status,
                     },
@@ -660,7 +868,7 @@ def process_message(context: AppContext, message: dict):
                 context.logger.debug(
                     "Failed to delete message from queue",
                     extra={
-                        "message": message["Body"],
+                        **log_context,
                         "handle": receipt_handle,
                         "status": status,
                     },
@@ -669,7 +877,7 @@ def process_message(context: AppContext, message: dict):
             context.logger.info(
                 "Processing did not complete successfully. Not deleting message so it can be re-processed.",
                 extra={
-                    "message": message["Body"],
+                    **log_context,
                     "handle": receipt_handle,
                 },
             )

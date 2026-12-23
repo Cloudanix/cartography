@@ -33,6 +33,8 @@ SENSITIVE_KEY_PARTS = (
     "cookie",
     "bearer",
     "authorization",
+    # externalId, external_id, X-Cloudanix-Aws-External-Id: the assume-role external ID.
+    "externalid",
 )
 # Event sections that can carry caller-supplied data. Each is redacted by key name.
 SCRUBBED_EVENT_SECTIONS = ("extra", "contexts", "request", "tags", "user")
