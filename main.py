@@ -4,8 +4,10 @@ import base64
 import json
 import logging
 import os
+import threading
 
 import cartography.cli
+import cartography.util
 import utils.logger as lgr
 from libraries.pubsublibrary import PubSubLibrary
 from utils.errors import PubSubPublishError
@@ -18,6 +20,11 @@ from utils.requestheaders import HEADER_GITLAB_HOSTED_DOMAIN
 from utils.requestheaders import HEADER_OCI_FINGERPRINT
 from utils.requestheaders import HEADER_OCI_TENANCY_OCID
 from utils.requestheaders import HEADER_OCI_USER_OCID
+
+# Cloud Function timeout. Publish a failure reply this many seconds before the kill so the web side
+# learns the group failed (cloudanix-web #5336 / #5688). Override: CDX_GCP_WORKER_TIMEOUT_SECONDS.
+GCP_WORKER_TIMEOUT_SECONDS = 540
+GCP_TIMEOUT_PUBLISH_RESERVE_SECONDS = 30
 
 # Used by GCP Functions
 
@@ -167,36 +174,7 @@ def gcp_process_request(logger, params):
         "updateTag": params.get("runTimestamp"),
     }
 
-    resp = cartography.cli.run_gcp(body)
-
-    if "status" in resp and resp["status"] == "success":
-        if resp.get("pagination", None):
-            services = []
-            for service, pagination in resp.get("pagination", {}).items():
-                if pagination.get("hasNextPage", False):
-                    services.append(
-                        {
-                            "name": service,
-                            "pagination": {
-                                "pageSize": pagination.get("pageSize", 1),
-                                "pageNo": pagination.get("pageNo", 0) + 1,
-                            },
-                        },
-                    )
-            if len(services) > 0:
-                resp["services"] = services
-
-            else:
-                del resp["updateTag"]
-
-            del resp["pagination"]
-
-        logger.info("successfully processed cartography", extra=request_log_context(params))
-
-    else:
-        logger.info(f"failed to process cartography: {resp['message']}")
-
-    publish_response(logger, body, resp, params)
+    resp = _run_gcp_with_timeout_reply(logger, body, params)
 
     logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
@@ -621,6 +599,81 @@ def entitlement_request(params, body):
     return request
 
 
+def _timeout_reply(step):
+    return {
+        "status": "failure",
+        "message": f"cartographyworker timed out before completing; last step: {step}",
+        "timedOut": True,
+        "updateTag": None,
+        "pagination": None,
+    }
+
+
+def _run_gcp_with_timeout_reply(logger, body, params):
+    """Run the GCP sync and publish a reply. If the function is about to hit its timeout, publish failure first."""
+    timeout_s = float(os.environ.get("CDX_GCP_WORKER_TIMEOUT_SECONDS", GCP_WORKER_TIMEOUT_SECONDS))
+    reserve_s = float(os.environ.get("CDX_GCP_TIMEOUT_PUBLISH_RESERVE_SECONDS", GCP_TIMEOUT_PUBLISH_RESERVE_SECONDS))
+    publish_after = max(timeout_s - reserve_s, 0.1)
+    done = threading.Event()
+    lock = threading.Lock()
+    published = []
+
+    def publish_once(resp):
+        with lock:
+            if published:
+                return
+            published.append(resp)
+        if resp.get("status") == "success":
+            logger.info("successfully processed cartography", extra=request_log_context(params))
+        else:
+            logger.info(f"failed to process cartography: {resp.get('message')}")
+        publish_response(logger, body, resp, params)
+
+    def watchdog():
+        if done.wait(publish_after):
+            return
+        step = cartography.util.current_sync_step()
+        logger.error(f"cartographyworker approaching {timeout_s:.0f}s timeout; last step: {step}")
+        publish_once(_timeout_reply(step))
+
+    # A warm instance still holds the previous request's step, which can name another customer's project.
+    cartography.util.set_sync_step("starting")
+    watcher = threading.Thread(target=watchdog, name="gcp-timeout-watchdog", daemon=True)
+    watcher.start()
+    try:
+        resp = cartography.cli.run_gcp(body)
+
+        if "status" in resp and resp["status"] == "success":
+            if resp.get("pagination", None):
+                services = []
+                for service, pagination in resp.get("pagination", {}).items():
+                    if pagination.get("hasNextPage", False):
+                        services.append(
+                            {
+                                "name": service,
+                                "pagination": {
+                                    "pageSize": pagination.get("pageSize", 1),
+                                    "pageNo": pagination.get("pageNo", 0) + 1,
+                                },
+                            },
+                        )
+                if len(services) > 0:
+                    resp["services"] = services
+
+                else:
+                    del resp["updateTag"]
+
+                del resp["pagination"]
+
+        publish_once(resp)
+        return published[0]
+    finally:
+        done.set()
+        # The watchdog may be publishing right now. Background threads get no CPU guarantee once the handler
+        # returns, so wait for it.
+        watcher.join(timeout=reserve_s)
+
+
 def publish_response(logger, body, resp, params):
     if resp.get("authFailed"):
         # Do not publish a snapshot or a failure. Rails errors the inventory
@@ -648,6 +701,9 @@ def publish_response(logger, body, resp, params):
         "runTimestamp": resp.get("updateTag", None),
         "dc": body.get("params", {}).get("workspace").get("data_center"),
     }
+
+    # A sync cut off at the timeout is incomplete and may still be writing: do not start entitlement processing on it.
+    entitlement_topic = None if resp.get("timedOut") else body.get("params", {}).get("iamEntitlementRequestTopic")
 
     pubsub_helper = PubSubLibrary()
 
@@ -679,11 +735,11 @@ def publish_response(logger, body, resp, params):
 
             status = True
 
-            if body.get("params", {}).get("iamEntitlementRequestTopic"):
+            if entitlement_topic:
                 status = pubsub_helper.publish(
                     os.environ["CDX_PROJECT_ID"],
                     json.dumps(entitlement_request(params, body)),
-                    body.get("params", {}).get("iamEntitlementRequestTopic"),
+                    entitlement_topic,
                 )
 
         else:
@@ -694,11 +750,11 @@ def publish_response(logger, body, resp, params):
                 os.environ["CDX_CARTOGRAPHY_RESULT_TOPIC"],
             )
 
-            if body.get("params", {}).get("iamEntitlementRequestTopic"):
+            if entitlement_topic:
                 status = pubsub_helper.publish(
                     os.environ["CDX_PROJECT_ID"],
                     json.dumps(entitlement_request(params, body)),
-                    body.get("params", {}).get("iamEntitlementRequestTopic"),
+                    entitlement_topic,
                 )
 
         logger.info(f"result published to PubSub with status: {status}")

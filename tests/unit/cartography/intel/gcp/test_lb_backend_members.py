@@ -8,6 +8,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import HttpMockSequence
 
 import cartography.intel.gcp
+from cartography import util
 from cartography.intel.gcp import loadbalancer
 
 API = 'https://www.googleapis.com/compute/v1'
@@ -83,6 +84,17 @@ def test_no_external_backend_groups_means_no_api_calls():
     client = MagicMock()
 
     assert _sync_members([], client) == []
+    client.instanceGroups.assert_not_called()
+
+
+def test_backend_members_skip_cleanup_when_budget_is_spent():
+    # A partial membership write plus cleanup would drop groups this pass did not reach.
+    client = MagicMock()
+    with patch.object(loadbalancer, 'get_external_backend_groups', return_value=[f'{ZONE_P1}/instanceGroups/ig']), \
+            patch.object(loadbalancer, 'check_sync_deadline', side_effect=util.SyncDeadlineExceeded('members')), \
+            patch.object(loadbalancer, 'run_cleanup_job') as cleanup:
+        loadbalancer.sync_external_backend_members(MagicMock(), client, 'p1', PARAMS)
+    cleanup.assert_not_called()
     client.instanceGroups.assert_not_called()
 
 
