@@ -43,6 +43,8 @@ from utils.requestheaders import HEADER_AWS_EXTERNAL_ROLE_ARN
 from utils.requestheaders import HEADER_AWS_LOGGING_ACCOUNT_CDX_CUSTOMER_ASSUME_ROLE_ARN
 from utils.requestheaders import HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ID
 from utils.requestheaders import HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ROLE_ARN
+from utils.requestheaders import HEADER_AZURE_AUTH_MODE
+from utils.requestheaders import HEADER_AZURE_REFRESH_TOKEN
 
 app_init = None
 context = None
@@ -304,7 +306,7 @@ def process_request(context, args, retry=0):
                     "redirect_uri": os.environ.get("CDX_AZURE_REDIRECT_URI"),
                     "subscription_id": args.get("workspace", {}).get("account_id"),
                     "tenant_id": args.get("tenantId"),
-                    "refresh_token": args.get("refreshToken"),
+                    "refresh_token": get_header(args, HEADER_AZURE_REFRESH_TOKEN) or args.get("refreshToken"),
                     "graph_scope": os.environ.get("CDX_AZURE_GRAPH_SCOPE"),
                     "azure_scope": os.environ.get("CDX_AZURE_AZURE_SCOPE"),
                     "default_graph_scope": os.environ.get(
@@ -335,10 +337,7 @@ def process_request(context, args, retry=0):
                     "manualRun": args.get("manualRun"),
                     "services": args.get("services"),
                     "defaultSubscription": args.get("defaultSubscription"),
-                    "authMode": args.get("headers", {}).get(
-                        "x-cloudanix-azure-auth-mode",
-                        "user_impersonation",
-                    ),
+                    "authMode": get_header(args, HEADER_AZURE_AUTH_MODE) or "user_impersonation",
                 },
                 "services": svcs,
                 "updateTag": args.get("runTimestamp"),
