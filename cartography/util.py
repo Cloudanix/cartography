@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -125,6 +126,9 @@ def collect_failed_analysis_jobs() -> Iterator[List[Dict[str, Any]]]:
 # contextvars.copy_context().run for a worker to see them (the copied context shares the list object).
 _sync_deadline: ContextVar[Optional[float]] = ContextVar("sync_deadline", default=None)
 _withheld_services: ContextVar[Optional[List[str]]] = ContextVar("withheld_services", default=None)
+# Plain string, not a ContextVar: the GCP timeout watchdog reads this from another thread.
+_sync_step = "starting"
+_sync_step_lock = threading.Lock()
 
 
 class SyncDeadlineExceeded(Exception):
@@ -137,7 +141,8 @@ def sync_deadline(budget_seconds: Optional[float]) -> Iterator[None]:
     Give the syncs inside this block a time budget, enforced by check_sync_deadline. A falsy budget sets none.
 
     Exists because a serverless host kills the process at its timeout with no chance to publish a reply (the GCP
-    cartographyworker at 540s, cloudanix-web #5338). Stopping a service early and publishing what is done beats that.
+    cartographyworker at 540s, cloudanix-web #5336 / #5688). Stopping a service early and publishing what is
+    done beats that.
     """
     token = _sync_deadline.set(time.monotonic() + budget_seconds if budget_seconds else None)
     try:
@@ -146,12 +151,24 @@ def sync_deadline(budget_seconds: Optional[float]) -> Iterator[None]:
         _sync_deadline.reset(token)
 
 
+def set_sync_step(step: str) -> None:
+    """Name the work in flight, so a timeout reply can say where the worker was."""
+    global _sync_step
+    with _sync_step_lock:
+        _sync_step = step
+
+
+def current_sync_step() -> str:
+    with _sync_step_lock:
+        return _sync_step
+
+
 def check_sync_deadline(where: str) -> None:
     """
     Raise SyncDeadlineExceeded when the sync's budget is spent. Call it between units of work in a long fan-out loop.
 
-    ponytail: only GCP BigQuery calls it today (the service measured past the budget); add a call to another service's
-    loop when it is measured near the budget.
+    GCP BigQuery, VM precheck, and load-balancer backend members do this today: those are the loops
+    measured past the cartographyworker budget.
     """
     deadline = _sync_deadline.get()
     if deadline is not None and time.monotonic() > deadline:

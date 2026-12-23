@@ -2,6 +2,7 @@ from unittest.mock import MagicMock
 
 from googleapiclient.discovery import HttpError
 
+from cartography import util
 from cartography.intel.exposure.ports import PortSet
 from cartography.intel.exposure.ports import TCP
 from cartography.intel.gcp import vm_precheck
@@ -293,3 +294,144 @@ def test_sync_without_instances_calls_no_api(mocker):
     vm_precheck.sync(MagicMock(), resources, "p1", {"UPDATE_TAG": 1})
     resources.crm_v1.projects.assert_not_called()
     resources.osconfig.projects.assert_not_called()
+
+
+def test_os_inventory_stops_when_budget_is_spent(mocker):
+    osconfig = MagicMock()
+    inventories = osconfig.projects.return_value.locations.return_value.instances.return_value.inventories.return_value
+    ok = MagicMock()
+    ok.execute.return_value = {"inventories": [{
+        "name": "projects/1/locations/us-central1-a/instances/123/inventory", "osInfo": {"shortName": "debian"},
+    }]}
+    inventories.list.return_value = ok
+    inventories.list_next.return_value = None
+    checks = {"n": 0}
+
+    def deadline(where):
+        checks["n"] += 1
+        if checks["n"] > 1:
+            raise util.SyncDeadlineExceeded(where)
+
+    mocker.patch.object(vm_precheck, "check_sync_deadline", side_effect=deadline)
+    assert vm_precheck.get_os_inventories(osconfig, "p1", {"us-central1-a", "us-central1-b"}) == {
+        "123": {"shortName": "debian"},
+    }
+    assert inventories.list.call_count == 1
+
+
+def test_sync_leaves_permission_fields_null_when_budget_is_spent(mocker):
+    # cloudanix-web #5688: per-VM testIamPermissions ran past the 540s worker timeout and the group never replied.
+    session = MagicMock()
+    mocker.patch.object(vm_precheck, "read_precheck_instances", return_value=[{**ROW, "instance_id": "123"}])
+    mocker.patch.object(vm_precheck, "get_os_inventories", return_value={"123": {"shortName": "ubuntu"}})
+    mocker.patch.object(vm_precheck, "_exposure_view", return_value=({INSTANCE_ID: _instance()}, _vpcs(_rule())))
+    mocker.patch.object(
+        vm_precheck, "check_sync_deadline", side_effect=util.SyncDeadlineExceeded("vm precheck"),
+    )
+    resources = _resources([])
+
+    vm_precheck.sync(session, resources, "p1", {"UPDATE_TAG": 1})
+
+    resources.crm_v1.projects.assert_not_called()
+    resources.compute.instances.return_value.testIamPermissions.assert_not_called()
+    props = session.run.call_args.kwargs["rows"][0]["props"]
+    assert props["os_short_name"] == "ubuntu"
+    assert props["iap_ssh_ingress_allowed"] is True
+    assert props["iap_tunnel_access_granted"] is None
+    assert props["os_login_admin_granted"] is None
+    assert props["service_account_user_granted"] is None
+
+
+def test_sync_stops_remaining_vms_when_budget_runs_out_mid_loop(mocker):
+    session = MagicMock()
+    rows = [
+        {**ROW, "id": INSTANCE_ID, "instance_id": "123"},
+        {**ROW, "id": INSTANCE_ID + "-2", "name": "vm2", "instance_id": "456"},
+    ]
+    mocker.patch.object(vm_precheck, "read_precheck_instances", return_value=rows)
+    mocker.patch.object(vm_precheck, "get_os_inventories", return_value={})
+    mocker.patch.object(
+        vm_precheck, "_exposure_view",
+        return_value=({INSTANCE_ID: _instance(), INSTANCE_ID + "-2": _instance()}, _vpcs(_rule())),
+    )
+    checks = {"n": 0}
+
+    def deadline(where):
+        checks["n"] += 1
+        # 1 before PermissionChecker, 3 project grants, 1 first VM; the second VM is out of budget.
+        if checks["n"] > 5:
+            raise util.SyncDeadlineExceeded(where)
+
+    mocker.patch.object(vm_precheck, "check_sync_deadline", side_effect=deadline)
+    resources = _resources([vm_precheck.PERM_IAP_TUNNEL, vm_precheck.PERM_OS_ADMIN_LOGIN, vm_precheck.PERM_ACT_AS])
+
+    vm_precheck.sync(session, resources, "p1", {"UPDATE_TAG": 1})
+
+    written = {row["id"]: row["props"] for row in session.run.call_args.kwargs["rows"]}
+    assert written[INSTANCE_ID]["iap_tunnel_access_granted"] is True
+    assert written[INSTANCE_ID + "-2"]["iap_tunnel_access_granted"] is None
+    assert written[INSTANCE_ID + "-2"]["os_login_admin_granted"] is None
+
+
+def test_gke_node_skips_per_vm_permission_calls(mocker):
+    # Auto-install does not apply to GKE node VMs; per-node testIamPermissions is wasted work.
+    session = MagicMock()
+    gke_row = {**ROW, "instance_id": "123", "gke_cluster_name": "prod"}
+    mocker.patch.object(vm_precheck, "read_precheck_instances", return_value=[gke_row])
+    mocker.patch.object(vm_precheck, "get_os_inventories", return_value={})
+    mocker.patch.object(vm_precheck, "_exposure_view", return_value=({INSTANCE_ID: _instance()}, _vpcs(_rule())))
+    resources = _resources([])
+
+    vm_precheck.sync(session, resources, "p1", {"UPDATE_TAG": 1})
+
+    resources.compute.instances.return_value.testIamPermissions.assert_not_called()
+    resources.iap.v1.return_value.testIamPermissions.assert_not_called()
+    resources.iam.projects.return_value.serviceAccounts.return_value.testIamPermissions.assert_not_called()
+    props = session.run.call_args.kwargs["rows"][0]["props"]
+    assert props["iap_tunnel_access_granted"] is None
+    assert props["os_login_admin_granted"] is None
+    assert props["service_account_user_granted"] is None
+
+
+def test_gke_node_keeps_project_level_grants(mocker):
+    session = MagicMock()
+    gke_row = {**ROW, "instance_id": "123", "gke_cluster_name": "prod"}
+    mocker.patch.object(vm_precheck, "read_precheck_instances", return_value=[gke_row])
+    mocker.patch.object(vm_precheck, "get_os_inventories", return_value={})
+    mocker.patch.object(vm_precheck, "_exposure_view", return_value=({INSTANCE_ID: _instance()}, _vpcs(_rule())))
+    resources = _resources([vm_precheck.PERM_IAP_TUNNEL, vm_precheck.PERM_OS_ADMIN_LOGIN, vm_precheck.PERM_ACT_AS])
+
+    vm_precheck.sync(session, resources, "p1", {"UPDATE_TAG": 1})
+
+    props = session.run.call_args.kwargs["rows"][0]["props"]
+    assert props["iap_tunnel_access_granted"] is True
+    assert props["os_login_admin_granted"] is True
+    assert props["service_account_user_granted"] is True
+
+
+def test_non_gke_vm_still_gets_per_vm_permission_calls(mocker):
+    session = MagicMock()
+    rows = [
+        {**ROW, "instance_id": "123", "gke_cluster_name": "prod"},
+        {**ROW, "id": INSTANCE_ID + "-2", "name": "vm2", "instance_id": "456"},
+    ]
+    mocker.patch.object(vm_precheck, "read_precheck_instances", return_value=rows)
+    mocker.patch.object(vm_precheck, "get_os_inventories", return_value={})
+    mocker.patch.object(
+        vm_precheck, "_exposure_view",
+        return_value=({INSTANCE_ID: _instance(), INSTANCE_ID + "-2": _instance()}, _vpcs(_rule())),
+    )
+    resources = _resources(
+        [], instance_permissions=[vm_precheck.PERM_OS_ADMIN_LOGIN], iap_permissions=[vm_precheck.PERM_IAP_TUNNEL],
+        sa_permissions=[vm_precheck.PERM_ACT_AS],
+    )
+
+    vm_precheck.sync(session, resources, "p1", {"UPDATE_TAG": 1})
+
+    written = {row["id"]: row["props"] for row in session.run.call_args.kwargs["rows"]}
+    assert written[INSTANCE_ID]["iap_tunnel_access_granted"] is None
+    assert written[INSTANCE_ID + "-2"]["iap_tunnel_access_granted"] is True
+    assert written[INSTANCE_ID + "-2"]["os_login_admin_granted"] is True
+    assert written[INSTANCE_ID + "-2"]["service_account_user_granted"] is True
+    resources.compute.instances.return_value.testIamPermissions.assert_called()
+    resources.iap.v1.return_value.testIamPermissions.assert_called()

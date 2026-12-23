@@ -18,14 +18,23 @@ only when the project does not grant it is it tested per VM or per service accou
 
 Runs after the project's syncs, as compute.sync_gke_node_links does. A value that cannot be determined (API
 error, data not visible) is written as null, never as a guess.
+
+GKE node VMs are skipped for the per-VM permission calls: auto-install is Linux-only, Container-Optimized OS
+is unsupported, and node VMs are managed by GKE. Project-level grants still apply. Remaining per-VM
+testIamPermissions calls run in a small thread pool, each thread with its own API clients.
 """
+import contextvars
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Set
 
 import neo4j
+from google.auth.credentials import Credentials
 from googleapiclient.discovery import HttpError
 from googleapiclient.discovery import Resource
 
@@ -41,6 +50,10 @@ from cartography.intel.gcp.exposure_layers.network import NON_INTERNET
 from cartography.intel.gcp.exposure_layers.network import read_instances
 from cartography.intel.gcp.exposure_layers.network import read_vpcs
 from cartography.intel.gcp.exposure_layers.network import VpcFacts
+from cartography.intel.gcp.util.client import build_gcp_client
+from cartography.util import check_sync_deadline
+from cartography.util import set_sync_step
+from cartography.util import SyncDeadlineExceeded
 from cartography.util import timeit
 
 logger = logging.getLogger(__name__)
@@ -55,13 +68,17 @@ _IAP_CONTEXTS = frozenset({NON_INTERNET})
 PERM_IAP_TUNNEL = "iap.tunnelInstances.accessViaIAP"
 PERM_OS_ADMIN_LOGIN = "compute.instances.osAdminLogin"
 PERM_ACT_AS = "iam.serviceAccounts.actAs"
+# googleapiclient / httplib2 are not thread-safe: each worker builds its own clients.
+PRECHECK_WORKERS = 8
+_thread_state = threading.local()
 
 _INSTANCES_QUERY = """
 MATCH (p:GCPProject{id: $GCP_PROJECT_ID})-[:RESOURCE]->(i:GCPInstance)
 WHERE i.lastupdated = $UPDATE_TAG
 OPTIONAL MATCH (i)-[:USES]->(sa:GCPServiceAccount)
 RETURN i.id AS id, i.instancename AS name, i.zone_name AS zone, i.instance_id AS instance_id,
-    p.projectnumber AS project_number, collect(DISTINCT sa.email) AS service_accounts
+    i.gke_cluster_name AS gke_cluster_name, p.projectnumber AS project_number,
+    collect(DISTINCT sa.email) AS service_accounts
 """
 
 _WRITE_QUERY = """
@@ -96,6 +113,7 @@ def get_os_inventories(osconfig: Resource, project_id: str, zones: Set[str]) -> 
     found: Dict[str, Dict] = {}
     for zone in sorted(zones):
         try:
+            check_sync_deadline(f"vm precheck OS inventory of project {project_id}")
             req = osconfig.projects().locations().instances().inventories().list(
                 parent=f"projects/{project_id}/locations/{zone}/instances/-", view="BASIC",
             )
@@ -108,6 +126,13 @@ def get_os_inventories(osconfig: Resource, project_id: str, zones: Set[str]) -> 
                 req = osconfig.projects().locations().instances().inventories().list_next(
                     previous_request=req, previous_response=res,
                 )
+        except SyncDeadlineExceeded:
+            # Keep the zones already read; remaining VMs fall back to the boot-disk license.
+            logger.warning(
+                f"sync budget spent during OS inventory of project {project_id}; "
+                f"skipping zone {zone} and the zones after it",
+            )
+            return found
         except HttpError as e:
             # VM Manager / the OS Config API off on the project is the common case: the VMs fall back to vm_os.
             logger.info(f"Could not get OS inventory of project {project_id} zone {zone} - {e}")
@@ -205,44 +230,83 @@ def _either(project_level: Optional[bool], resource_level: Optional[bool]) -> Op
     return False
 
 
+def _google_credentials(resources: Resource) -> Optional[Credentials]:
+    """Credentials behind a real compute client; None for the mocks unit tests pass in."""
+    if not isinstance(resources, tuple):
+        return None
+    creds = getattr(getattr(resources.compute, "_http", None), "credentials", None)
+    return creds if isinstance(creds, Credentials) else None
+
+
+def _thread_clients(resources: Resource) -> Resource:
+    """API clients for this thread. Tests keep the shared mocks; prod builds one client set per worker."""
+    creds = _google_credentials(resources)
+    if creds is None:
+        return resources
+    cached = getattr(_thread_state, "clients", None)
+    if cached is None or cached[0] is not creds:
+        _thread_state.clients = (
+            creds,
+            SimpleNamespace(
+                compute=build_gcp_client("compute", "v1", credentials=creds, cache_discovery=False),
+                iam=build_gcp_client("iam", "v1", credentials=creds, cache_discovery=False),
+                iap=build_gcp_client("iap", "v1", credentials=creds, cache_discovery=False),
+            ),
+        )
+    return _thread_state.clients[1]
+
+
+def is_gke_node(row: Dict) -> bool:
+    """GKE node VMs are not auto-install targets: COS is unsupported and the node is managed by GKE."""
+    return bool(row.get("gke_cluster_name"))
+
+
 class PermissionChecker:
     """Per-VM / per-account permission tests, skipped when the project already grants the permission."""
 
     def __init__(self, resources: Resource, project_id: str) -> None:
-        self.compute = resources.compute
-        self.iam = resources.iam
-        self.iap = resources.iap
+        self.resources = resources
         self.project_id = project_id
-        self.on_project = {
-            p: project_grants(resources.crm_v1, project_id, p)
-            for p in (PERM_IAP_TUNNEL, PERM_OS_ADMIN_LOGIN, PERM_ACT_AS)
-        }
+        self.on_project: Dict[str, Optional[bool]] = {}
+        for permission in (PERM_IAP_TUNNEL, PERM_OS_ADMIN_LOGIN, PERM_ACT_AS):
+            check_sync_deadline(f"vm precheck project permissions of {project_id}")
+            self.on_project[permission] = project_grants(resources.crm_v1, project_id, permission)
         self._act_as: Dict[str, Optional[bool]] = {}
+        self._act_as_lock = threading.Lock()
+
+    def needs_per_vm_calls(self) -> bool:
+        return not all(self.on_project[p] for p in (PERM_IAP_TUNNEL, PERM_OS_ADMIN_LOGIN, PERM_ACT_AS))
 
     def iap_tunnel(self, row: Dict) -> Optional[bool]:
         if self.on_project[PERM_IAP_TUNNEL]:
             return True
+        check_sync_deadline(f"vm precheck IAP tunnel of project {self.project_id}")
         project = row.get("project_number") or self.project_id
         resource = f"projects/{project}/iap_tunnel/zones/{row['zone']}/instances/{row['name']}"
-        request = self.iap.v1().testIamPermissions(resource=resource, body={"permissions": [PERM_IAP_TUNNEL]})
+        request = _thread_clients(self.resources).iap.v1().testIamPermissions(
+            resource=resource, body={"permissions": [PERM_IAP_TUNNEL]},
+        )
         return _either(self.on_project[PERM_IAP_TUNNEL], _granted(request, PERM_IAP_TUNNEL, resource))
 
     def os_admin_login(self, row: Dict) -> Optional[bool]:
         if self.on_project[PERM_OS_ADMIN_LOGIN]:
             return True
-        request = self.compute.instances().testIamPermissions(
+        check_sync_deadline(f"vm precheck OS Login of project {self.project_id}")
+        request = _thread_clients(self.resources).compute.instances().testIamPermissions(
             project=self.project_id, zone=row["zone"], resource=row["name"],
             body={"permissions": [PERM_OS_ADMIN_LOGIN]},
         )
         return _either(self.on_project[PERM_OS_ADMIN_LOGIN], _granted(request, PERM_OS_ADMIN_LOGIN, row["id"]))
 
     def _act_as_account(self, email: str) -> Optional[bool]:
-        if email not in self._act_as:
-            request = self.iam.projects().serviceAccounts().testIamPermissions(
-                resource=f"projects/-/serviceAccounts/{email}", body={"permissions": [PERM_ACT_AS]},
-            )
-            self._act_as[email] = _either(self.on_project[PERM_ACT_AS], _granted(request, PERM_ACT_AS, email))
-        return self._act_as[email]
+        with self._act_as_lock:
+            if email not in self._act_as:
+                check_sync_deadline(f"vm precheck actAs of project {self.project_id}")
+                request = _thread_clients(self.resources).iam.projects().serviceAccounts().testIamPermissions(
+                    resource=f"projects/-/serviceAccounts/{email}", body={"permissions": [PERM_ACT_AS]},
+                )
+                self._act_as[email] = _either(self.on_project[PERM_ACT_AS], _granted(request, PERM_ACT_AS, email))
+            return self._act_as[email]
 
     def service_account_user(self, row: Dict) -> Optional[bool]:
         """
@@ -295,19 +359,100 @@ def sync(neo4j_session: neo4j.Session, resources: Resource, project_id: str, com
     rows = read_precheck_instances(neo4j_session, project_id, common_job_parameters["UPDATE_TAG"])
     if not rows:
         return
+    set_sync_step(f"vm_precheck:{project_id}")
     inventories = get_os_inventories(resources.osconfig, project_id, {r["zone"] for r in rows if r.get("zone")})
     exposure_instances, vpcs = _exposure_view(neo4j_session, common_job_parameters)
-    checker = PermissionChecker(resources, project_id)
+    checker: Optional[PermissionChecker] = None
+    try:
+        check_sync_deadline(f"vm precheck permissions of project {project_id}")
+        checker = PermissionChecker(resources, project_id)
+    except SyncDeadlineExceeded as e:
+        logger.warning(
+            f"sync budget spent before vm precheck permissions of project {project_id} ({e}); "
+            "permission fields stay null",
+        )
     out = []
     for row in rows:
         props: Dict[str, Optional[object]] = dict(os_fields(row, inventories))
         props["iap_ssh_ingress_allowed"] = iap_ssh_ingress_allowed(exposure_instances.get(row["id"]), vpcs)
-        if row.get("zone") and row.get("name"):
-            props["iap_tunnel_access_granted"] = checker.iap_tunnel(row)
-            props["os_login_admin_granted"] = checker.os_admin_login(row)
-        else:
-            props["iap_tunnel_access_granted"] = props["os_login_admin_granted"] = None
-        props["service_account_user_granted"] = checker.service_account_user(row)
-        out.append({"id": row["id"], "props": props})
-    load_precheck_fields(neo4j_session, out, project_id)
-    logger.info(f"vm precheck fields set on {len(out)} instances of project {project_id}")
+        props["iap_tunnel_access_granted"] = None
+        props["os_login_admin_granted"] = None
+        props["service_account_user_granted"] = None
+        out.append({"id": row["id"], "props": props, "row": row})
+    checked = _fill_permission_fields(checker, out, project_id)
+    load_precheck_fields(
+        neo4j_session, [{"id": item["id"], "props": item["props"]} for item in out], project_id,
+    )
+    logger.info(
+        f"vm precheck fields set on {len(out)} instances of project {project_id}; "
+        f"permission fields set on {checked}",
+    )
+
+
+def _gke_permission_fields(checker: PermissionChecker) -> Dict[str, Optional[bool]]:
+    """Project grants still apply; otherwise leave null rather than calling testIamPermissions per node."""
+    return {
+        "iap_tunnel_access_granted": True if checker.on_project[PERM_IAP_TUNNEL] else None,
+        "os_login_admin_granted": True if checker.on_project[PERM_OS_ADMIN_LOGIN] else None,
+        "service_account_user_granted": True if checker.on_project[PERM_ACT_AS] else None,
+    }
+
+
+def _permission_fields_for_row(checker: PermissionChecker, row: Dict) -> Dict[str, Optional[bool]]:
+    if is_gke_node(row):
+        return _gke_permission_fields(checker)
+    fields: Dict[str, Optional[bool]] = {
+        "iap_tunnel_access_granted": None,
+        "os_login_admin_granted": None,
+        "service_account_user_granted": None,
+    }
+    if row.get("zone") and row.get("name"):
+        fields["iap_tunnel_access_granted"] = checker.iap_tunnel(row)
+        fields["os_login_admin_granted"] = checker.os_admin_login(row)
+    fields["service_account_user_granted"] = checker.service_account_user(row)
+    return fields
+
+
+def _fill_permission_fields(
+    checker: Optional[PermissionChecker], items: List[Dict], project_id: str,
+) -> int:
+    """Set the *_granted fields. Per-VM API calls run in parallel when the project does not already grant them."""
+    if checker is None:
+        return 0
+    stop = threading.Event()
+    checked = 0
+
+    def fill(item: Dict) -> bool:
+        if stop.is_set():
+            return False
+        try:
+            check_sync_deadline(f"vm precheck of project {project_id}")
+            item["props"].update(_permission_fields_for_row(checker, item["row"]))
+            return True
+        except SyncDeadlineExceeded as e:
+            # Compute inventory is already loaded. Stop the per-VM API fan-out so the worker can still
+            # publish; remaining VMs keep null permission fields (cloudanix-web #5688).
+            if not stop.is_set():
+                logger.warning(
+                    f"sync budget spent in vm precheck of project {project_id} ({e}); "
+                    "remaining permission fields stay null",
+                )
+            stop.set()
+            return False
+
+    workers = PRECHECK_WORKERS if checker.needs_per_vm_calls() and _google_credentials(checker.resources) else 1
+    if workers == 1:
+        for item in items:
+            if fill(item):
+                checked += 1
+        return checked
+
+    with ThreadPoolExecutor(max_workers=min(workers, len(items))) as pool:
+        futures = [
+            pool.submit(contextvars.copy_context().run, fill, item)
+            for item in items
+        ]
+        for future in futures:
+            if future.result():
+                checked += 1
+    return checked
