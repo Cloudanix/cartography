@@ -31,6 +31,17 @@ from cartography.util import timeit
 logger = logging.getLogger(__name__)
 aws_console_link = AWSLinker()
 
+# The analyzer cartography creates when the account has none. The customer's onboarding role allows
+# CreateAnalyzer only for this name and only with asset-owner=Cloudanix in the request (the same tag
+# set the onboarding template puts on every Cloudanix resource), so keep both in step with it.
+CDX_ANALYZER_NAME = "cdx_analyzer"
+CDX_ANALYZER_TAGS = {
+    "asset-owner": "Cloudanix",
+    "asset-service": "CloudSecurity",
+    "asset-purpose": "IAM-RightSizing",
+    "aws-apn-id": "pc:2k1o8bijfwf7aykfulhgkc2uo",
+}
+
 # Overview of IAM in AWS
 # https://aws.amazon.com/iam/
 
@@ -384,9 +395,9 @@ def get_external_access_roles(boto3_session: boto3.session.Session, common_job_p
             return findings
         else:
             analyzer_client.create_analyzer(
-                analyzerName="cdx_analyzer",
+                analyzerName=CDX_ANALYZER_NAME,
                 type="ACCOUNT",
-                tags={"owner": "cloudanix", "project": "iam-entitlements-analyzer"},
+                tags=CDX_ANALYZER_TAGS,
             )
             return findings
     except (ClientError, Exception) as e:
@@ -592,8 +603,8 @@ def transform_roles(
                             "account_id": account_id,
                             "principal": principal,
                             "principal_type": principal_type,
-                            "org_management_account": management_account_id is not None
-                            and account_id == management_account_id,
+                            "org_management_account": management_account_id is not None and
+                            account_id == management_account_id,
                             **trust_conditions.get(principal, {}),
                         },
                     )

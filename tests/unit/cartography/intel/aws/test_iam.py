@@ -40,6 +40,38 @@ def test_get_account_from_arn():
     assert result == "081157660428"
 
 
+def test_get_external_access_roles_creates_tagged_analyzer_when_none_exists():
+    # The onboarding role allows CreateAnalyzer only for this name with asset-owner=Cloudanix in the request.
+    session = MagicMock()
+    client = session.client.return_value
+    client.list_analyzers.return_value = {"analyzers": []}
+
+    assert iam.get_external_access_roles(session, {"DEFAULT_REGION": "us-east-1"}) == []
+    client.create_analyzer.assert_called_once_with(
+        analyzerName="cdx_analyzer",
+        type="ACCOUNT",
+        tags={
+            "asset-owner": "Cloudanix",
+            "asset-service": "CloudSecurity",
+            "asset-purpose": "IAM-RightSizing",
+            "aws-apn-id": "pc:2k1o8bijfwf7aykfulhgkc2uo",
+        },
+    )
+
+
+def test_get_external_access_roles_reads_existing_analyzer_without_creating():
+    session = MagicMock()
+    client = session.client.return_value
+    finding = {"resource": "arn:aws:iam::123456789012:role/r"}
+    client.list_analyzers.return_value = {
+        "analyzers": [{"arn": "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/x"}],
+    }
+    client.get_paginator.return_value.paginate.return_value = [{"findings": [finding]}]
+
+    assert iam.get_external_access_roles(session, {}) == [finding]
+    client.create_analyzer.assert_not_called()
+
+
 def test_aws_role_managed_type():
     # Roles AWS reserves for itself are predefined.
     assert iam._aws_role_managed_type("/aws-service-role/access-analyzer.amazonaws.com/") == "predefined"
