@@ -359,7 +359,7 @@ def process_request(context, args, retry=0):
                     del resp["updateTag"]
                 del resp["pagination"]
 
-            context.logger.debug(f"successfully processed cartography: {resp}")
+            context.logger.debug("successfully processed cartography", extra=request_log_context(args))
 
         else:
             context.logger.info(f"failed to process cartography: {resp['message']}")
@@ -367,7 +367,7 @@ def process_request(context, args, retry=0):
         publish_response(context, body, resp, args)
 
         context.logger.debug(
-            f"inventory sync aws response - {args['eventId']}: {json.dumps(resp)}",
+            f"inventory sync aws response - {args['eventId']}: {resp.get('status')}",
         )
     except Neo4jError as e:
         context.logger.error(

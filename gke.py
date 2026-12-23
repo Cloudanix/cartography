@@ -112,12 +112,13 @@ def task_processing_handler(subscriber, subscription_path, received_message):
         logger = lgr.get_logger(os.environ.get("CDX_LOG_LEVEL"))
         logger.info("cartography sync gcp worker request received via PubSub")
 
-        logger.debug(f"Processing message: {message.data}")
-
         # Parse the message data
         payload: dict = json.loads(message.data)
         template_type = payload.get("templateType")
-        logger.debug("Processing message", extra={"template_type": template_type, "ack_id": ack_id})
+        logger.debug(
+            "Processing message",
+            extra={"template_type": template_type, "event_id": payload.get("eventId"), "ack_id": ack_id},
+        )
 
         # ACKNOWLEDGE IMMEDIATELY after pulling
         subscriber.acknowledge(

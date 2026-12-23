@@ -34,8 +34,6 @@ def gcp_cartography_worker(event, ctx):
             "message": "unable to parse PubSub message",
         }
 
-    logger.info(f"message from PubSub: {message}")
-
     try:
         params = json.loads(message)
 
@@ -45,6 +43,8 @@ def gcp_cartography_worker(event, ctx):
             "status": "failure",
             "message": "unable to parse request",
         }
+
+    logger.info("message from PubSub", extra=request_log_context(params))
 
     neo4j_config = params.get("neo4j", {})
 
@@ -97,6 +97,17 @@ def gcp_cartography_worker(event, ctx):
                 "status": "success",
             },
         ),
+    }
+
+
+def request_log_context(params):
+    """Identifiers of a request that are safe to log. Never log the request or a result as a whole."""
+    return {
+        "templateType": params.get("templateType"),
+        "eventId": params.get("eventId"),
+        "sessionString": params.get("sessionString"),
+        "dc": params.get("dc"),
+        "workspace": params.get("workspace"),
     }
 
 
@@ -168,14 +179,14 @@ def gcp_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
 
 def oci_process_request(logger, params):
@@ -246,14 +257,14 @@ def oci_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
 
 def github_process_request(logger, params):
@@ -334,14 +345,14 @@ def github_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
     return {"status": "success"}
 
@@ -419,14 +430,14 @@ def azure_devops_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
     return {"status": "success"}
 
@@ -495,14 +506,14 @@ def bitbucket_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
     return {"status": "success"}
 
@@ -579,14 +590,14 @@ def gitlab_process_request(logger, params):
                 del resp["updateTag"]
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
     return {"status": "success"}
 
