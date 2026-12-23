@@ -9,6 +9,15 @@ import cartography.cli
 import utils.logger as lgr
 from libraries.pubsublibrary import PubSubLibrary
 from utils.errors import PubSubPublishError
+from utils.requestheaders import get_header
+from utils.requestheaders import HEADER_BITBUCKET_ACCESS_TOKEN
+from utils.requestheaders import HEADER_GCP_ACCOUNT_EMAIL
+from utils.requestheaders import HEADER_GITHUB_AUTH_TOKEN
+from utils.requestheaders import HEADER_GITLAB_ACCESS_TOKEN
+from utils.requestheaders import HEADER_GITLAB_HOSTED_DOMAIN
+from utils.requestheaders import HEADER_OCI_FINGERPRINT
+from utils.requestheaders import HEADER_OCI_TENANCY_OCID
+from utils.requestheaders import HEADER_OCI_USER_OCID
 
 # Used by GCP Functions
 
@@ -124,7 +133,7 @@ def gcp_process_request(logger, params):
 
     body = {
         "credentials": {
-            "account_email": params["accountEmail"],
+            "account_email": get_header(params, HEADER_GCP_ACCOUNT_EMAIL) or params["accountEmail"],
             "google_workspace_user_email": params.get("workspaceUser"),
             "token_uri": os.environ["CDX_TOKEN_URI"],
         },
@@ -222,12 +231,12 @@ def oci_process_request(logger, params):
             "partial": params.get("partial"),
             "services": params.get("services"),
             "ociConfig": os.environ["OCI_CONFIG"],
-            "tenancyOCID": params.get("tenancyOcid"),
+            "tenancyOCID": get_header(params, HEADER_OCI_TENANCY_OCID) or params.get("tenancyOcid"),
             "compartmentOCID": params.get("compartmentOcid"),
             "defaultRegion": params.get("homeRegion", "PHX"),
             "regions": params.get("regions"),
-            "userOcid": params.get("userOcid"),
-            "fingerprint": params.get("fingerprint"),
+            "userOcid": get_header(params, HEADER_OCI_USER_OCID) or params.get("userOcid"),
+            "fingerprint": get_header(params, HEADER_OCI_FINGERPRINT) or params.get("fingerprint"),
         },
         "services": svcs,
         "updateTag": params.get("runTimestamp"),
@@ -284,7 +293,7 @@ def github_process_request(logger, params):
     auth = {
         "organization": [
             {
-                "token": params.get("token"),
+                "token": get_header(params, HEADER_GITHUB_AUTH_TOKEN) or params.get("token"),
                 "url": "https://api.github.com/graphql",
                 "name": params.get("workspace", {}).get("account_id"),
             },
@@ -465,7 +474,7 @@ def bitbucket_process_request(logger, params):
             "mode": "verbose",
         },
         "bitbucket": {
-            "access_token": params.get("accessToken"),
+            "access_token": get_header(params, HEADER_BITBUCKET_ACCESS_TOKEN) or params.get("accessToken"),
         },
         "params": {
             "sessionString": params.get("sessionString"),
@@ -550,8 +559,8 @@ def gitlab_process_request(logger, params):
             "mode": "verbose",
         },
         "gitlab": {
-            "access_token": params.get("accessToken"),
-            "hosted_domain": params.get("headers", {}).get("X-Cloudanix-Gitlab-Hosted-Domain", GITLAB_CLOUD_DOMAIN),
+            "access_token": get_header(params, HEADER_GITLAB_ACCESS_TOKEN) or params.get("accessToken"),
+            "hosted_domain": get_header(params, HEADER_GITLAB_HOSTED_DOMAIN) or GITLAB_CLOUD_DOMAIN,
         },
         "params": {
             "sessionString": params.get("sessionString"),
