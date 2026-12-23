@@ -15,6 +15,7 @@ from neo4j import GraphDatabase
 
 from cartography.config import Config
 from cartography.graph.session import Session
+from cartography.intel.aws import credentials as aws_credentials
 from cartography.intel.aws.ec2.util import get_botocore_config
 from cartography.intel.aws.iam import get_role_tags
 from cartography.util import aws_handle_regions
@@ -375,18 +376,7 @@ def concurrent_execution(
 ):
     logger.info(f"BEGIN concurrent execution of tags for {region} & {resource_type}")
 
-    if config.credentials['type'] == 'self':
-        boto3_session = boto3.Session(
-            aws_access_key_id=config.credentials['aws_access_key_id'],
-            aws_secret_access_key=config.credentials['aws_secret_access_key'],
-        )
-
-    elif config.credentials['type'] == 'assumerole':
-        boto3_session = boto3.Session(
-            aws_access_key_id=config.credentials['aws_access_key_id'],
-            aws_secret_access_key=config.credentials['aws_secret_access_key'],
-            aws_session_token=config.credentials['session_token'],
-        )
+    boto3_session = aws_credentials.session_from_credentials(config.credentials)
 
     neo4j_auth = (config.neo4j_user, config.neo4j_password)
     neo4j_driver = GraphDatabase.driver(
@@ -418,6 +408,9 @@ def sync(
     tic = time.perf_counter()
 
     logger.info("Begin processing tags for account '%s', at %s.", current_aws_account_id, tic)
+
+    if aws_credentials.can_build_session(config.credentials):
+        boto3_session = aws_credentials.session_from_credentials(config.credentials)
 
     if os.environ.get("LOCAL_RUN", "0") == "1" or os.environ.get("CDX_RUN_AS") == "EKS":
         for region in regions:

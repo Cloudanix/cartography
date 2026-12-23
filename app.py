@@ -12,6 +12,7 @@ from botocore.exceptions import BotoCoreError
 from neo4j.exceptions import Neo4jError
 
 import cartography.cli
+from cartography.intel.aws.credentials import attach_refresh
 from libraries.authlibrary import AuthLibrary
 from libraries.authlibrary import AWS_ACCOUNT_ID_PATTERN
 from libraries.authlibrary import AWS_REGION_PATTERN
@@ -202,6 +203,7 @@ def process_request(context, args, retry=0):
             creds = None
             try:
                 creds = get_auth_creds(context, args)
+                attach_refresh(creds, lambda: get_auth_creds(context, args))
 
             except CdxConfigError:
                 # Our deployment is wrong, not this request: raise, so the message stays on the queue.

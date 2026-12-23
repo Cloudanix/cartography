@@ -15,9 +15,11 @@ import botocore.exceptions
 import neo4j
 from neo4j import GraphDatabase
 
+from . import credentials as aws_credentials
 from . import ec2
 from . import exposure_layers
 from . import organizations
+from .credentials import CredentialRefreshError
 from .ec2.util import get_botocore_config
 from .resources import parse_and_validate_aws_requested_syncs
 from .resources import RESOURCE_FUNCTIONS
@@ -111,6 +113,35 @@ def _build_aws_sync_kwargs(
     }
 
 
+def _session_for_sync(creds, boto3_session):
+    """Fresh boto3 Session from creds when the sync owns assumerole/self keys; else the given session."""
+    if aws_credentials.can_build_session(creds):
+        return aws_credentials.session_from_credentials(creds)
+    return boto3_session
+
+
+def _run_aws_service(service_func, sync_args, creds):
+    """Run one AWS service, refreshing credentials first and retrying once on ExpiredToken."""
+    if aws_credentials.can_build_session(creds):
+        sync_args["boto3_session"] = aws_credentials.session_from_credentials(creds)
+    try:
+        result = service_func(**sync_args)
+    except CredentialRefreshError:
+        raise
+    except Exception as e:
+        if aws_credentials.refresh_failed(creds):
+            raise CredentialRefreshError("Failed to refresh AWS assumerole credentials") from e
+        if not aws_credentials.is_expired_token_error(e) or not aws_credentials.can_build_session(creds):
+            raise
+        logger.info("AWS credentials expired during sync; refreshing and retrying once")
+        aws_credentials.ensure_fresh_credentials(creds, force=True)
+        sync_args["boto3_session"] = aws_credentials.session_from_credentials(creds)
+        result = service_func(**sync_args)
+    if aws_credentials.refresh_failed(creds):
+        raise CredentialRefreshError("Failed to refresh AWS assumerole credentials")
+    return result
+
+
 def concurrent_execution(
     service: str,
     service_func: Any,
@@ -130,18 +161,7 @@ def concurrent_execution(
     _err: Dict = {}
     _result = None
     try:
-        if creds["type"] == "self":
-            boto3_session = boto3.Session(
-                aws_access_key_id=creds["aws_access_key_id"],
-                aws_secret_access_key=creds["aws_secret_access_key"],
-            )
-
-        elif creds["type"] == "assumerole":
-            boto3_session = boto3.Session(
-                aws_access_key_id=creds["aws_access_key_id"],
-                aws_secret_access_key=creds["aws_secret_access_key"],
-                aws_session_token=creds["session_token"],
-            )
+        boto3_session = _session_for_sync(creds, boto3_session)
 
         if shared_neo4j_driver is not None:
             neo4j_driver = shared_neo4j_driver
@@ -162,8 +182,12 @@ def concurrent_execution(
             common_job_parameters,
         )
 
-        service_func(**sync_args)
+        _run_aws_service(service_func, sync_args, creds)
+        if aws_credentials.refresh_failed(creds):
+            raise CredentialRefreshError("Failed to refresh AWS assumerole credentials")
         _result = round(time.perf_counter() - tic, 4)
+    except CredentialRefreshError:
+        raise
     except Exception as e:
         _status = "error"
         _err = {"error_type": type(e).__name__, "error_message": str(e)}
@@ -210,6 +234,8 @@ def _sync_one_account(
         )
         return
     logger.info(f"aws account={current_aws_account_id}: starting full sync")
+    aws_credentials.reset_refresh_failure()
+    boto3_session = _session_for_sync(creds, boto3_session)
     regions = _resolve_sync_regions(boto3_session, current_aws_account_id, regions)
     excluded = getattr(config, "aws_excluded_regions", None)
     if excluded:
@@ -246,7 +272,13 @@ def _sync_one_account(
                     _svc_status = "success"
                     _svc_err: Dict = {}
                     try:
-                        RESOURCE_FUNCTIONS[func_name](**sync_args)
+                        _run_aws_service(RESOURCE_FUNCTIONS[func_name], sync_args, creds)
+                        if aws_credentials.refresh_failed(creds):
+                            raise CredentialRefreshError(
+                                "Failed to refresh AWS assumerole credentials",
+                            )
+                    except CredentialRefreshError:
+                        raise
                     except Exception as e:
                         _svc_status = "error"
                         _svc_err = {
@@ -335,7 +367,10 @@ def _sync_one_account(
 
                 for future in as_completed(futures):
                     _fn = futures[future]
-                    _elapsed = future.result()
+                    try:
+                        _elapsed = future.result()
+                    except CredentialRefreshError:
+                        raise
                     if _elapsed is not None:
                         _service_timings[_fn] = _elapsed
                     else:
@@ -369,11 +404,14 @@ def _sync_one_account(
 
     # MAP IAM permissions
     if "permission_relationships" in aws_requested_syncs:
-        RESOURCE_FUNCTIONS["permission_relationships"](**sync_args)
+        _run_aws_service(RESOURCE_FUNCTIONS["permission_relationships"], sync_args, creds)
 
     # AWS Tags - Must always be last.
     if "resourcegroupstaggingapi" in aws_requested_syncs:
-        RESOURCE_FUNCTIONS["resourcegroupstaggingapi"](config, **sync_args)
+        def _sync_tags(**kwargs):
+            RESOURCE_FUNCTIONS["resourcegroupstaggingapi"](config, **kwargs)
+
+        _run_aws_service(_sync_tags, sync_args, creds)
 
     if config.refresh_entitlements:
         run_cleanup_job("aws_unused_cleanup.json", neo4j_session, common_job_parameters)
@@ -580,20 +618,7 @@ def _sync_multiple_accounts(
         common_job_parameters["AWS_ID"] = account_id
         # boto3_session = boto3.Session(profile_name=profile_name)
 
-        if config.credentials["type"] == "self":
-            boto3_session = boto3.Session(
-                # profile_name=profile_name,
-                aws_access_key_id=config.credentials["aws_access_key_id"],
-                aws_secret_access_key=config.credentials["aws_secret_access_key"],
-            )
-
-        elif config.credentials["type"] == "assumerole":
-            boto3_session = boto3.Session(
-                # profile_name=profile_name,
-                aws_access_key_id=config.credentials["aws_access_key_id"],
-                aws_secret_access_key=config.credentials["aws_secret_access_key"],
-                aws_session_token=config.credentials["session_token"],
-            )
+        boto3_session = aws_credentials.session_from_credentials(config.credentials)
 
         # _autodiscover_accounts(neo4j_session, boto3_session, account_id, config.update_tag, common_job_parameters)
 
@@ -687,18 +712,8 @@ def start_aws_ingestion(neo4j_session: neo4j.Session, config: Config) -> None:
     try:
         # boto3_session = boto3.Session()
 
-        if config.credentials["type"] == "self":
-            boto3_session = boto3.Session(
-                aws_access_key_id=config.credentials["aws_access_key_id"],
-                aws_secret_access_key=config.credentials["aws_secret_access_key"],
-            )
-
-        elif config.credentials["type"] == "assumerole":
-            boto3_session = boto3.Session(
-                aws_access_key_id=config.credentials["aws_access_key_id"],
-                aws_secret_access_key=config.credentials["aws_secret_access_key"],
-                aws_session_token=config.credentials["session_token"],
-            )
+        aws_credentials.reset_refresh_failure()
+        boto3_session = aws_credentials.session_from_credentials(config.credentials)
 
     except (botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError) as e:
         logger.debug("Error occurred calling boto3.Session().", exc_info=True)
