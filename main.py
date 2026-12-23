@@ -21,6 +21,9 @@ from utils.requestheaders import HEADER_OCI_USER_OCID
 
 # Used by GCP Functions
 
+# What a sync needs to connect to OCI. The consumers of a result read none of it.
+OCI_CONNECTION_PARAMS = ("ociConfig", "tenancyOCID", "userOcid", "fingerprint")
+
 
 def gcp_cartography_worker(event, ctx):
     logging.getLogger("cartography").setLevel(os.environ.get("CDX_LOG_LEVEL"))
@@ -630,8 +633,7 @@ def publish_response(logger, body, resp, params):
 
     payload = {
         "status": resp["status"],
-        "params": body["params"],
-        "accountEmail": body.get("credentials", {}).get("account_email"),
+        "params": {key: value for key, value in body["params"].items() if key not in OCI_CONNECTION_PARAMS},
         "sessionString": body.get("params", {}).get("sessionString"),
         "eventId": body.get("params", {}).get("eventId"),
         "templateType": body.get("params", {}).get("templateType"),
@@ -655,9 +657,11 @@ def publish_response(logger, body, resp, params):
         if resp.get("services", None):
             if body.get("params", {}).get("requestTopic"):
                 # Result should be pushed to "requestTopic" passed in the request
+                # The next page is a new request to this worker, so it needs the account email.
+                continuation = {**payload, "accountEmail": body.get("credentials", {}).get("account_email")}
                 status = pubsub_helper.publish(
                     os.environ["CDX_PROJECT_ID"],
-                    json.dumps(payload),
+                    json.dumps(continuation),
                     body.get("params", {}).get("requestTopic"),
                 )
 

@@ -36,3 +36,27 @@ def test_entitlement_request_has_the_account_email_and_no_headers(result_topic):
     published = _publish(body, params)["entitlement-topic"]
     assert published == {"eventId": "evt-1", "accountEmail": ACCOUNT_EMAIL}
     assert "headers" in params
+
+
+@pytest.mark.parametrize(
+    "params, topic", [({}, "result-topic"), ({"resultTopic": "inventory-topic", "partial": True}, "inventory-topic")],
+)
+def test_result_has_no_connection_settings(params, topic):
+    secret = "placeholder-credential"
+    connection = {"ociConfig": secret, "tenancyOCID": secret, "userOcid": secret, "fingerprint": secret}
+    request = {"headers": {"X-Cloudanix-Oci-User-Ocid": secret}, "token": secret}
+    body = _body(compartmentOCID="compartment", **connection, **params)
+    published = _publish(body, request)[topic]
+    raw = json.dumps(published)
+    assert secret not in raw
+    assert ACCOUNT_EMAIL not in raw
+    assert "headers" not in published
+    assert published["params"]["compartmentOCID"] == "compartment"
+    assert published["eventId"] == "evt-1"
+    assert body["params"]["ociConfig"] == secret
+
+
+def test_continuation_keeps_the_account_email():
+    resp = {"status": "success", "services": [{"name": "compute"}]}
+    published = _publish(_body(requestTopic="request-topic"), {}, resp)
+    assert published["request-topic"]["accountEmail"] == ACCOUNT_EMAIL
