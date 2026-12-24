@@ -39,7 +39,10 @@ def test_is_aws_access_denied_true(error):
     assert is_aws_access_denied(error)
 
 
-@pytest.mark.parametrize("error", [_client_error("InternalError"), ValueError("boom")])
+@pytest.mark.parametrize(
+    "error",
+    [_client_error("InternalError"), _client_error("ExpiredToken"), ValueError("boom")],
+)
 def test_is_aws_access_denied_false(error):
     assert not is_aws_access_denied(error)
 
@@ -158,7 +161,7 @@ def test_resolve_sync_regions_nothing_discovered_does_not_log_error(mocker, capl
 def test_sync_multiple_accounts_empty_params_does_not_prefill_from_list_all_regions(mocker):
     mocker.patch.object(cartography.intel.aws.organizations, "sync")
     mocker.patch.object(cartography.intel.aws, "list_all_regions", return_value=["ap-south-1"])
-    mocker.patch("cartography.intel.aws.boto3.Session")
+    mocker.patch("cartography.intel.aws.credentials.boto3.Session")
     captured = {}
 
     def _capture(*_args, **kwargs):
