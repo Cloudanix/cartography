@@ -1,6 +1,8 @@
 import re
 from unittest.mock import MagicMock
 
+from botocore.exceptions import ClientError
+
 from cartography.intel.aws import iam
 
 SINGLE_STATEMENT = {
@@ -70,6 +72,79 @@ def test_get_external_access_roles_reads_existing_analyzer_without_creating():
 
     assert iam.get_external_access_roles(session, {}) == [finding]
     client.create_analyzer.assert_not_called()
+
+
+ANALYZER_ARN = "arn:aws:access-analyzer:us-west-2:123456789012:analyzer/x"
+ROLE_FINDING = {"resource": "arn:aws:iam::123456789012:role/r"}
+
+
+def _analyzer_clients(session, list_results_by_region):
+    """Give `session` one accessanalyzer client per region. A region's value is its analyzers, or the error
+    ListAnalyzers raises there."""
+    clients = {region: MagicMock() for region in list_results_by_region}
+    for region, result in list_results_by_region.items():
+        if isinstance(result, Exception):
+            clients[region].list_analyzers.side_effect = result
+        else:
+            clients[region].list_analyzers.return_value = {"analyzers": result}
+    session.client.side_effect = lambda service, region_name=None: clients[region_name]
+    return clients
+
+
+def _assert_no_analyzer_created(clients):
+    for client in clients.values():
+        client.create_analyzer.assert_not_called()
+
+
+def test_get_external_access_roles_reads_analyzer_of_another_region_without_creating():
+    # The customer's analyzer can live outside the default region. IAM roles are global, so it has their findings.
+    session = MagicMock()
+    clients = _analyzer_clients(session, {"us-east-1": [], "eu-west-1": [], "us-west-2": [{"arn": ANALYZER_ARN}]})
+    paginator = clients["us-west-2"].get_paginator.return_value
+    paginator.paginate.return_value = [{"findings": [ROLE_FINDING]}]
+
+    result = iam.get_external_access_roles(
+        session, {"DEFAULT_REGION": "us-east-1"}, ["eu-west-1", "us-east-1", "us-west-2"],
+    )
+
+    assert result == [ROLE_FINDING]
+    assert paginator.paginate.call_args.kwargs["analyzerArn"] == ANALYZER_ARN
+    _assert_no_analyzer_created(clients)
+
+
+def test_get_external_access_roles_creates_in_default_region_when_no_region_has_an_analyzer():
+    session = MagicMock()
+    clients = _analyzer_clients(session, {"us-east-1": [], "us-west-2": []})
+
+    assert iam.get_external_access_roles(session, {"DEFAULT_REGION": "us-east-1"}, ["us-east-1", "us-west-2"]) == []
+    clients["us-west-2"].list_analyzers.assert_called_once_with(type="ACCOUNT")
+    clients["us-east-1"].create_analyzer.assert_called_once()
+    clients["us-west-2"].create_analyzer.assert_not_called()
+
+
+def test_get_external_access_roles_skips_a_region_the_customer_denies():
+    # A denied region (IAM policy, SCP, not enabled) cannot hold an analyzer we could read: keep looking.
+    session = MagicMock()
+    denied = ClientError({"Error": {"Code": "AccessDeniedException", "Message": "denied"}}, "ListAnalyzers")
+    clients = _analyzer_clients(session, {"us-east-1": [], "eu-west-1": denied, "us-west-2": [{"arn": ANALYZER_ARN}]})
+    clients["us-west-2"].get_paginator.return_value.paginate.return_value = [{"findings": [ROLE_FINDING]}]
+
+    result = iam.get_external_access_roles(
+        session, {"DEFAULT_REGION": "us-east-1"}, ["eu-west-1", "us-east-1", "us-west-2"],
+    )
+
+    assert result == [ROLE_FINDING]
+    _assert_no_analyzer_created(clients)
+
+
+def test_get_external_access_roles_creates_nothing_when_a_region_cannot_be_checked():
+    # An analyzer may exist in the region that failed, so creating one could duplicate the customer's.
+    session = MagicMock()
+    throttled = ClientError({"Error": {"Code": "ThrottlingException", "Message": "slow down"}}, "ListAnalyzers")
+    clients = _analyzer_clients(session, {"us-east-1": [], "us-west-2": throttled})
+
+    assert iam.get_external_access_roles(session, {"DEFAULT_REGION": "us-east-1"}, ["us-east-1", "us-west-2"]) == []
+    _assert_no_analyzer_created(clients)
 
 
 def test_aws_role_managed_type():
