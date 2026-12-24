@@ -40,6 +40,7 @@ from cartography.intel.gcp.util.errors import is_permission_error
 from cartography.intel.gcp.util.errors import is_service_not_enabled_error as _is_service_not_enabled_error
 from cartography.util import record_withheld_service
 from cartography.util import run_cleanup_job
+from cartography.util import set_sync_step
 from cartography.util import SyncDeadlineExceeded
 from cartography.util import timeit
 from cartography.util import withheld_services
@@ -602,6 +603,7 @@ def concurrent_execution(
     _status = "success"
     _err: Dict = {}
     _result = None
+    set_sync_step(f"{service}:{project_id}")
 
     if shared_neo4j_driver is not None:
         neo4j_driver = shared_neo4j_driver
@@ -856,11 +858,22 @@ def _sync_single_project(
         except Exception as e:
             logger.warning(f"error to link GKE nodes for project {project_id} - {e}")
     # VM auto-install dry-run fields need the project's instances and firewalls loaded (compute sync).
+    # Per-VM testIamPermissions used to run unbounded here and push the worker past its 540s timeout
+    # (cloudanix-web #5688). vm_precheck stops at the sync budget and leaves remaining permission fields null.
     if "compute" in requested_syncs:
+        _precheck_tic = time.perf_counter()
         try:
             vm_precheck.sync(neo4j_session, resources, project_id, common_job_parameters)
         except Exception as e:
             logger.warning(f"error to set vm precheck fields for project {project_id} - {e}")
+        logger.info(
+            json.dumps({
+                "event": "gcp_post_sync_timing",
+                "project_id": project_id,
+                "step": "vm_precheck",
+                "duration_seconds": round(time.perf_counter() - _precheck_tic, 4),
+            }),
+        )
 
     # Load balancer backend members need backend services (cloudcdn), instance groups and NEGs (loadbalancer),
     # instances (compute) and functions (cloudfunction) loaded; those syncs run in parallel.

@@ -17,7 +17,9 @@ from cartography.client.core.tx import read_list_of_values_tx
 from cartography.client.core.tx import run_write_query
 from cartography.intel.gcp.util.errors import is_permission_error
 from cartography.intel.gcp.util.errors import is_transient_error
+from cartography.util import check_sync_deadline
 from cartography.util import run_cleanup_job
+from cartography.util import SyncDeadlineExceeded
 from cartography.util import timeit
 
 logger = logging.getLogger(__name__)
@@ -961,23 +963,33 @@ def sync_external_backend_members(
     services to NEGs and serverless NEGs to functions (graph only).
     """
     update_tag = common_job_parameters['UPDATE_TAG']
-    groups = get_external_backend_groups(neo4j_session, project_id)
-    members = [
-        {'group': f'projects/{project_id}/zones/{zone}/instanceGroups/{name}', 'instance': instance}
-        for zone, name in _zonal_groups(groups, project_id, 'instanceGroups')
-        for instance in get_instance_group_members(compute_client, project_id, zone, name)
-    ]
-    load_instance_group_members(neo4j_session, members, project_id, update_tag)
-    endpoints = [
-        endpoint
+    try:
+        check_sync_deadline(f"load balancer backend members of project {project_id}")
+        groups = get_external_backend_groups(neo4j_session, project_id)
+        members = []
+        for zone, name in _zonal_groups(groups, project_id, 'instanceGroups'):
+            check_sync_deadline(f"instance group members of project {project_id}")
+            members.extend(
+                {'group': f'projects/{project_id}/zones/{zone}/instanceGroups/{name}', 'instance': instance}
+                for instance in get_instance_group_members(compute_client, project_id, zone, name)
+            )
+        load_instance_group_members(neo4j_session, members, project_id, update_tag)
+        endpoints = []
         for zone, name in _zonal_groups(
             get_external_vm_negs(neo4j_session, project_id, groups), project_id, 'networkEndpointGroups',
+        ):
+            check_sync_deadline(f"network endpoint group members of project {project_id}")
+            endpoints.extend(get_neg_vm_endpoints(compute_client, project_id, zone, name))
+        load_neg_vm_endpoints(neo4j_session, endpoints, project_id, update_tag)
+        link_backend_services_to_negs(neo4j_session, project_id, update_tag)
+        run_cleanup_job('gcp_lb_backend_members_cleanup.json', neo4j_session, common_job_parameters)
+    except SyncDeadlineExceeded as e:
+        # Partial membership plus cleanup would drop groups this pass did not reach. Leave the previous
+        # links in place and let the worker publish (cloudanix-web #5688).
+        logger.warning(
+            f"sync budget spent resolving load balancer backend members of project {project_id} ({e}); "
+            "skipping cleanup",
         )
-        for endpoint in get_neg_vm_endpoints(compute_client, project_id, zone, name)
-    ]
-    load_neg_vm_endpoints(neo4j_session, endpoints, project_id, update_tag)
-    link_backend_services_to_negs(neo4j_session, project_id, update_tag)
-    run_cleanup_job('gcp_lb_backend_members_cleanup.json', neo4j_session, common_job_parameters)
 
 
 def sync(
