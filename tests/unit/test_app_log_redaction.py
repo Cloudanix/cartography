@@ -165,3 +165,14 @@ def test_sts_failure_is_one_error_event(monkeypatch):
     context.logger.error.assert_not_called()
     assert context.logger.exception.call_args.kwargs["extra"]["eventId"] == "evt-1"
     _assert_no_secrets(context)
+
+
+def test_sync_result_is_not_logged(monkeypatch):
+    _neo4j_env(monkeypatch)
+    context = MagicMock()
+    result = {"status": "success", "message": EXTERNAL_ID}
+    with patch("app.get_auth_creds", return_value={}), patch("app.publish_response"), \
+            patch("app.cartography.cli.run_aws", return_value=result):
+        app.process_request(context, dict(REQUEST))
+    _assert_no_secrets(context)
+    assert "successfully processed cartography" in _logged(context)

@@ -269,3 +269,71 @@ def test_logging_account_without_role_after_cutover_fails_closed():
         with pytest.raises(CdxRoleError):
             app.get_logging_account_auth_creds(context, _request(loggingAccount=logging_account))
     client.assert_not_called()
+
+
+HEADER_ROLE = "arn:aws:iam::333333333333:role/from-header"
+HEADER_CDX_ROLE = f"arn:aws:iam::{ACCOUNT}:role/cdx-customer-conn-header1"
+HEADER_EXTERNAL_ID = "header-external-id"
+# Get-creds function, header prefix and the body values of each source.
+SOURCES = [
+    (app.get_auth_creds, "X-Cloudanix-Aws-", MAIN_ROLE, MAIN_EXTERNAL_ID),
+    (app.get_logging_account_auth_creds, "x-cloudanix-aws-logging-account-", LOGGING_ROLE, LOGGING_EXTERNAL_ID),
+]
+
+
+@pytest.mark.parametrize("get_creds, prefix, _role, _external_id", SOURCES)
+def test_header_wins_over_body(get_creds, prefix, _role, _external_id):
+    headers = {
+        f"{prefix}external-role-arn": HEADER_ROLE,
+        f"{prefix}external-id": HEADER_EXTERNAL_ID,
+        f"{prefix}cdx-customer-assume-role-arn": HEADER_CDX_ROLE,
+    }
+    params = _assume_role_params(get_creds, _request(loggingAccount=_logging_account(), headers=headers))
+    assert params["customer_role_arn"] == HEADER_ROLE
+    assert params["customer_external_id"] == HEADER_EXTERNAL_ID
+    assert params["cdx_customer_assume_role_arn"] == HEADER_CDX_ROLE
+    assert HEADER_EXTERNAL_ID not in str(params["log_context"])
+
+
+@pytest.mark.parametrize("get_creds, prefix, _role, _external_id", SOURCES)
+def test_headers_work_without_body_credentials(get_creds, prefix, _role, _external_id):
+    request = _request(
+        loggingAccount={"bucketName": "trail"},
+        headers={
+            f"{prefix}external-role-arn": HEADER_ROLE,
+            f"{prefix}external-id": HEADER_EXTERNAL_ID,
+            f"{prefix}cdx-customer-assume-role-arn": HEADER_CDX_ROLE,
+        },
+    )
+    for key in ("externalRoleArn", "externalId", "cdxCustomerAssumeRoleArn"):
+        del request[key]
+    params = _assume_role_params(get_creds, request)
+    assert params["customer_role_arn"] == HEADER_ROLE
+    assert params["customer_external_id"] == HEADER_EXTERNAL_ID
+    assert params["cdx_customer_assume_role_arn"] == HEADER_CDX_ROLE
+
+
+@pytest.mark.parametrize("get_creds, prefix, role, external_id", SOURCES)
+def test_blank_headers_fall_back_to_body(get_creds, prefix, role, external_id):
+    headers = {f"{prefix}external-id": "", f"{prefix}cdx-customer-assume-role-arn": " "}
+    params = _assume_role_params(get_creds, _request(loggingAccount=_logging_account(), headers=headers))
+    assert params["customer_external_id"] == external_id
+    assert params["cdx_customer_assume_role_arn"] == role
+
+
+def test_logging_account_never_borrows_the_main_headers():
+    headers = {
+        "x-cloudanix-aws-external-role-arn": HEADER_ROLE,
+        "x-cloudanix-aws-external-id": HEADER_EXTERNAL_ID,
+        "x-cloudanix-aws-cdx-customer-assume-role-arn": HEADER_CDX_ROLE,
+    }
+    request = _request(loggingAccount=_logging_account(), headers=headers)
+    params = _assume_role_params(app.get_logging_account_auth_creds, request)
+    assert params["customer_role_arn"] == "arn:aws:iam::222222222222:role/logging"
+    assert params["customer_external_id"] == LOGGING_EXTERNAL_ID
+    assert params["cdx_customer_assume_role_arn"] == LOGGING_ROLE
+
+
+def test_request_log_context_names_the_role_from_the_header():
+    context = app.request_log_context(_request(headers={"X-Cloudanix-Aws-External-Role-Arn": HEADER_ROLE}))
+    assert context["externalRoleArn"] == HEADER_ROLE

@@ -9,8 +9,20 @@ import cartography.cli
 import utils.logger as lgr
 from libraries.pubsublibrary import PubSubLibrary
 from utils.errors import PubSubPublishError
+from utils.requestheaders import get_header
+from utils.requestheaders import HEADER_BITBUCKET_ACCESS_TOKEN
+from utils.requestheaders import HEADER_GCP_ACCOUNT_EMAIL
+from utils.requestheaders import HEADER_GITHUB_AUTH_TOKEN
+from utils.requestheaders import HEADER_GITLAB_ACCESS_TOKEN
+from utils.requestheaders import HEADER_GITLAB_HOSTED_DOMAIN
+from utils.requestheaders import HEADER_OCI_FINGERPRINT
+from utils.requestheaders import HEADER_OCI_TENANCY_OCID
+from utils.requestheaders import HEADER_OCI_USER_OCID
 
 # Used by GCP Functions
+
+# What a sync needs to connect to OCI. The consumers of a result read none of it.
+OCI_CONNECTION_PARAMS = ("ociConfig", "tenancyOCID", "userOcid", "fingerprint")
 
 
 def gcp_cartography_worker(event, ctx):
@@ -34,8 +46,6 @@ def gcp_cartography_worker(event, ctx):
             "message": "unable to parse PubSub message",
         }
 
-    logger.info(f"message from PubSub: {message}")
-
     try:
         params = json.loads(message)
 
@@ -45,6 +55,8 @@ def gcp_cartography_worker(event, ctx):
             "status": "failure",
             "message": "unable to parse request",
         }
+
+    logger.info("message from PubSub", extra=request_log_context(params))
 
     neo4j_config = params.get("neo4j", {})
 
@@ -100,6 +112,17 @@ def gcp_cartography_worker(event, ctx):
     }
 
 
+def request_log_context(params):
+    """Identifiers of a request that are safe to log. Never log the request or a result as a whole."""
+    return {
+        "templateType": params.get("templateType"),
+        "eventId": params.get("eventId"),
+        "sessionString": params.get("sessionString"),
+        "dc": params.get("dc"),
+        "workspace": params.get("workspace"),
+    }
+
+
 def gcp_process_request(logger, params):
     logger.info(f"request - {params.get('templateType')} - {params.get('eventId')} - {params.get('workspace')}")
 
@@ -113,7 +136,7 @@ def gcp_process_request(logger, params):
 
     body = {
         "credentials": {
-            "account_email": params["accountEmail"],
+            "account_email": get_header(params, HEADER_GCP_ACCOUNT_EMAIL) or params["accountEmail"],
             "google_workspace_user_email": params.get("workspaceUser"),
             "token_uri": os.environ["CDX_TOKEN_URI"],
         },
@@ -168,14 +191,14 @@ def gcp_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
 
 def oci_process_request(logger, params):
@@ -211,12 +234,12 @@ def oci_process_request(logger, params):
             "partial": params.get("partial"),
             "services": params.get("services"),
             "ociConfig": os.environ["OCI_CONFIG"],
-            "tenancyOCID": params.get("tenancyOcid"),
+            "tenancyOCID": get_header(params, HEADER_OCI_TENANCY_OCID) or params.get("tenancyOcid"),
             "compartmentOCID": params.get("compartmentOcid"),
             "defaultRegion": params.get("homeRegion", "PHX"),
             "regions": params.get("regions"),
-            "userOcid": params.get("userOcid"),
-            "fingerprint": params.get("fingerprint"),
+            "userOcid": get_header(params, HEADER_OCI_USER_OCID) or params.get("userOcid"),
+            "fingerprint": get_header(params, HEADER_OCI_FINGERPRINT) or params.get("fingerprint"),
         },
         "services": svcs,
         "updateTag": params.get("runTimestamp"),
@@ -246,14 +269,14 @@ def oci_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
 
 def github_process_request(logger, params):
@@ -273,7 +296,7 @@ def github_process_request(logger, params):
     auth = {
         "organization": [
             {
-                "token": params.get("token"),
+                "token": get_header(params, HEADER_GITHUB_AUTH_TOKEN) or params.get("token"),
                 "url": "https://api.github.com/graphql",
                 "name": params.get("workspace", {}).get("account_id"),
             },
@@ -334,14 +357,14 @@ def github_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
     return {"status": "success"}
 
@@ -419,14 +442,14 @@ def azure_devops_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
     return {"status": "success"}
 
@@ -454,7 +477,7 @@ def bitbucket_process_request(logger, params):
             "mode": "verbose",
         },
         "bitbucket": {
-            "access_token": params.get("accessToken"),
+            "access_token": get_header(params, HEADER_BITBUCKET_ACCESS_TOKEN) or params.get("accessToken"),
         },
         "params": {
             "sessionString": params.get("sessionString"),
@@ -495,14 +518,14 @@ def bitbucket_process_request(logger, params):
 
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
     return {"status": "success"}
 
@@ -539,8 +562,8 @@ def gitlab_process_request(logger, params):
             "mode": "verbose",
         },
         "gitlab": {
-            "access_token": params.get("accessToken"),
-            "hosted_domain": params.get("headers", {}).get("X-Cloudanix-Gitlab-Hosted-Domain", GITLAB_CLOUD_DOMAIN),
+            "access_token": get_header(params, HEADER_GITLAB_ACCESS_TOKEN) or params.get("accessToken"),
+            "hosted_domain": get_header(params, HEADER_GITLAB_HOSTED_DOMAIN) or GITLAB_CLOUD_DOMAIN,
         },
         "params": {
             "sessionString": params.get("sessionString"),
@@ -579,16 +602,23 @@ def gitlab_process_request(logger, params):
                 del resp["updateTag"]
             del resp["pagination"]
 
-        logger.info(f"successfully processed cartography: {resp}")
+        logger.info("successfully processed cartography", extra=request_log_context(params))
 
     else:
         logger.info(f"failed to process cartography: {resp['message']}")
 
     publish_response(logger, body, resp, params)
 
-    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {json.dumps(resp)}")
+    logger.info(f"inventory sync gcp response - {params.get('eventId')}: {resp.get('status')}")
 
     return {"status": "success"}
+
+
+def entitlement_request(params, body):
+    """Copy of the request for the IAM entitlement service, which reads accountEmail and no request header."""
+    request = {key: value for key, value in params.items() if key != "headers"}
+    request["accountEmail"] = body.get("credentials", {}).get("account_email")
+    return request
 
 
 def publish_response(logger, body, resp, params):
@@ -603,8 +633,7 @@ def publish_response(logger, body, resp, params):
 
     payload = {
         "status": resp["status"],
-        "params": body["params"],
-        "accountEmail": body.get("credentials", {}).get("account_email"),
+        "params": {key: value for key, value in body["params"].items() if key not in OCI_CONNECTION_PARAMS},
         "sessionString": body.get("params", {}).get("sessionString"),
         "eventId": body.get("params", {}).get("eventId"),
         "templateType": body.get("params", {}).get("templateType"),
@@ -628,9 +657,11 @@ def publish_response(logger, body, resp, params):
         if resp.get("services", None):
             if body.get("params", {}).get("requestTopic"):
                 # Result should be pushed to "requestTopic" passed in the request
+                # The next page is a new request to this worker, so it needs the account email.
+                continuation = {**payload, "accountEmail": body.get("credentials", {}).get("account_email")}
                 status = pubsub_helper.publish(
                     os.environ["CDX_PROJECT_ID"],
-                    json.dumps(payload),
+                    json.dumps(continuation),
                     body.get("params", {}).get("requestTopic"),
                 )
 
@@ -651,7 +682,7 @@ def publish_response(logger, body, resp, params):
             if body.get("params", {}).get("iamEntitlementRequestTopic"):
                 status = pubsub_helper.publish(
                     os.environ["CDX_PROJECT_ID"],
-                    json.dumps(params),
+                    json.dumps(entitlement_request(params, body)),
                     body.get("params", {}).get("iamEntitlementRequestTopic"),
                 )
 
@@ -666,7 +697,7 @@ def publish_response(logger, body, resp, params):
             if body.get("params", {}).get("iamEntitlementRequestTopic"):
                 status = pubsub_helper.publish(
                     os.environ["CDX_PROJECT_ID"],
-                    json.dumps(params),
+                    json.dumps(entitlement_request(params, body)),
                     body.get("params", {}).get("iamEntitlementRequestTopic"),
                 )
 

@@ -36,6 +36,15 @@ from utils.errors import CdxConfigError
 from utils.errors import CdxRoleError
 from utils.errors import ServerError
 from utils.logger import get_logger
+from utils.requestheaders import get_header
+from utils.requestheaders import HEADER_AWS_CDX_CUSTOMER_ASSUME_ROLE_ARN
+from utils.requestheaders import HEADER_AWS_EXTERNAL_ID
+from utils.requestheaders import HEADER_AWS_EXTERNAL_ROLE_ARN
+from utils.requestheaders import HEADER_AWS_LOGGING_ACCOUNT_CDX_CUSTOMER_ASSUME_ROLE_ARN
+from utils.requestheaders import HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ID
+from utils.requestheaders import HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ROLE_ARN
+from utils.requestheaders import HEADER_AZURE_AUTH_MODE
+from utils.requestheaders import HEADER_AZURE_REFRESH_TOKEN
 
 app_init = None
 context = None
@@ -297,7 +306,7 @@ def process_request(context, args, retry=0):
                     "redirect_uri": os.environ.get("CDX_AZURE_REDIRECT_URI"),
                     "subscription_id": args.get("workspace", {}).get("account_id"),
                     "tenant_id": args.get("tenantId"),
-                    "refresh_token": args.get("refreshToken"),
+                    "refresh_token": get_header(args, HEADER_AZURE_REFRESH_TOKEN) or args.get("refreshToken"),
                     "graph_scope": os.environ.get("CDX_AZURE_GRAPH_SCOPE"),
                     "azure_scope": os.environ.get("CDX_AZURE_AZURE_SCOPE"),
                     "default_graph_scope": os.environ.get(
@@ -328,10 +337,7 @@ def process_request(context, args, retry=0):
                     "manualRun": args.get("manualRun"),
                     "services": args.get("services"),
                     "defaultSubscription": args.get("defaultSubscription"),
-                    "authMode": args.get("headers", {}).get(
-                        "x-cloudanix-azure-auth-mode",
-                        "user_impersonation",
-                    ),
+                    "authMode": get_header(args, HEADER_AZURE_AUTH_MODE) or "user_impersonation",
                 },
                 "services": svcs,
                 "updateTag": args.get("runTimestamp"),
@@ -359,7 +365,7 @@ def process_request(context, args, retry=0):
                     del resp["updateTag"]
                 del resp["pagination"]
 
-            context.logger.debug(f"successfully processed cartography: {resp}")
+            context.logger.debug("successfully processed cartography", extra=request_log_context(args))
 
         else:
             context.logger.info(f"failed to process cartography: {resp['message']}")
@@ -367,7 +373,7 @@ def process_request(context, args, retry=0):
         publish_response(context, body, resp, args)
 
         context.logger.debug(
-            f"inventory sync aws response - {args['eventId']}: {json.dumps(resp)}",
+            f"inventory sync aws response - {args['eventId']}: {resp.get('status')}",
         )
     except Neo4jError as e:
         context.logger.error(
@@ -502,17 +508,17 @@ def publish_request_iam_entitlement(context, req, body):
             attach_logging_account_creds(context, req)
 
         context.logger.debug("publishing results to IAM_ENTITLEMENT_REQUEST_TOPIC")
-        status = sns_helper.publish(json.dumps(without_external_ids(req)), req["iamEntitlementRequestTopic"])
+        status = sns_helper.publish(json.dumps(entitlement_request(req)), req["iamEntitlementRequestTopic"])
         context.logger.debug(f"result published to SNS with status: {status}")
 
 
-def without_external_ids(req):
-    """Copy of the request without externalId and loggingAccount.externalId.
+def entitlement_request(req):
+    """Copy of the request without headers, externalId and loggingAccount.externalId.
 
     The IAM entitlement service runs on the credentials published with the request and assumes no role, so
-    it never needs an external ID; don't send one over SNS.
+    it never needs an external ID or the request headers; don't send them over SNS.
     """
-    payload = {key: value for key, value in req.items() if key != "externalId"}
+    payload = {key: value for key, value in req.items() if key not in ("externalId", "headers")}
     logging_account = payload.get("loggingAccount")
     if isinstance(logging_account, dict):
         payload["loggingAccount"] = {key: value for key, value in logging_account.items() if key != "externalId"}
@@ -557,7 +563,7 @@ def request_log_context(args):
         "sessionString": args.get("sessionString"),
         "dc": args.get("dc"),
         "workspace": args.get("workspace"),
-        "externalRoleArn": args.get("externalRoleArn"),
+        "externalRoleArn": get_header(args, HEADER_AWS_EXTERNAL_ROLE_ARN) or args.get("externalRoleArn"),
     }
 
 
@@ -595,10 +601,11 @@ def get_auth_creds(context, args):
     if context.app_env == "PRODUCTION" or context.app_env == "DEBUG":
         auth_params = {
             "customer_role_session_name": args.get("sessionString"),
-            "customer_role_arn": args.get("externalRoleArn"),
-            "customer_external_id": args.get("externalId"),
+            "customer_role_arn": get_header(args, HEADER_AWS_EXTERNAL_ROLE_ARN) or args.get("externalRoleArn"),
+            "customer_external_id": get_header(args, HEADER_AWS_EXTERNAL_ID) or args.get("externalId"),
             # Cloudanix-account role of this source; validated by AuthLibrary.resolve_cdx_role_arn.
-            "cdx_customer_assume_role_arn": args.get("cdxCustomerAssumeRoleArn"),
+            "cdx_customer_assume_role_arn": get_header(args, HEADER_AWS_CDX_CUSTOMER_ASSUME_ROLE_ARN) or
+            args.get("cdxCustomerAssumeRoleArn"),
             "log_context": {**request_log_context(args), "auth_source": "main"},
         }
 
@@ -627,23 +634,28 @@ def get_logging_account_auth_creds(context, args):
     logging_account = args.get("loggingAccount", {})
 
     if context.app_env == "PRODUCTION" or context.app_env == "DEBUG":
-        for key in ("externalRoleArn", "externalId"):
-            if not logging_account.get(key):
+        role_arn = get_header(args, HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ROLE_ARN) or logging_account.get(
+            "externalRoleArn",
+        )
+        external_id = get_header(args, HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ID) or logging_account.get("externalId")
+        for key, value in (("externalRoleArn", role_arn), ("externalId", external_id)):
+            if not value:
                 message = f"loggingAccount.{key} is missing"
                 context.logger.error(message, extra={**request_log_context(args), "auth_source": "loggingAccount"})
                 raise CdxRoleError(message)
 
         auth_params = {
             "customer_role_session_name": str(uuid.uuid4()),
-            "customer_role_arn": logging_account.get("externalRoleArn"),
-            "customer_external_id": logging_account.get("externalId"),
+            "customer_role_arn": role_arn,
+            "customer_external_id": external_id,
             # The logging account is its own source with its own connection role. Never the top-level value:
             # that is the main source's role, which may assume only the main source's customer roles.
-            "cdx_customer_assume_role_arn": logging_account.get("cdxCustomerAssumeRoleArn"),
+            "cdx_customer_assume_role_arn": get_header(args, HEADER_AWS_LOGGING_ACCOUNT_CDX_CUSTOMER_ASSUME_ROLE_ARN) or
+            logging_account.get("cdxCustomerAssumeRoleArn"),
             "log_context": {
                 **request_log_context(args),
                 "auth_source": "loggingAccount",
-                "loggingAccountRoleArn": logging_account.get("externalRoleArn"),
+                "loggingAccountRoleArn": role_arn,
             },
         }
 
