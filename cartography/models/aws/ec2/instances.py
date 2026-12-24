@@ -78,7 +78,7 @@ class EC2InstanceNodeProperties(CartographyNodeProperties):
     ssmsourcelocation: PropertyRef = PropertyRef("SsmSourceLocation")
     consolelink: PropertyRef = PropertyRef("consolelink")
     arn: PropertyRef = PropertyRef("arn")
-    userdata: PropertyRef = PropertyRef("UserData")
+    # No user data property: it can hold customer secrets (scripts, keys), so it never reaches the graph.
     eksclustername: PropertyRef = PropertyRef("EksClusterName")
     eksnodegroupname: PropertyRef = PropertyRef("EksNodeGroupName")
     # Instance.Operator: set only for EC2 managed instances (EKS Auto Mode, ECS Managed Instances, ...)
