@@ -311,14 +311,8 @@ def process_message(received, queue):
         if response.get("status") == "success":
             return True
 
-        if response.get("retry") is False:
-            # The handler said a retry cannot help (it has already reported the failure).
-            logger.warning(
-                "handler returned a failure that must not be retried, request dropped",
-                extra={"template_type": template_type, "queue": queue, "response": response},
-            )
-            return False
-
+        # Any other result is a failure. The three process_request handlers always return success (a sync that
+        # fails is reported through publish_response), so in practice a retry is triggered by an exception.
         logger.warning(
             "handler returned failure, republishing for retry",
             extra={"template_type": template_type, "queue": queue, "response": response},

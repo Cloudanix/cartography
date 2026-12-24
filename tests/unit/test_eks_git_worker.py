@@ -264,17 +264,28 @@ def test_a_failure_response_hands_the_request_back(messaging, handler):
 
     assert eks.process_message(_message(), QUEUE) is False
 
+    # _published asserts a single publish: gke.py published a failed request twice.
     destination, body, _ = _published(messaging)
     assert destination == QUEUE
+    assert body["_retry_count"] == 1
     assert body["metadata"]["retryReason"] == "handler_failure"
+    # The handler got the Neo4j connection, but the republished request must not carry it (gke.py republished the
+    # payload it had added it to).
+    assert handler.call_args.args[1]["neo4j"]["pwd"] == "us-secret"
+    assert "neo4j" not in body
+    assert "us-secret" not in json.dumps(body)
 
 
-def test_a_failure_that_must_not_be_retried_is_dropped(messaging, handler):
+def test_a_failure_is_retried_whatever_else_the_result_says(messaging, handler):
+    # No cartography handler sets a retry flag, and gke.py never looked at one: a failure is always handed back.
     handler.return_value = {"status": "failure", "retry": False}
 
     assert eks.process_message(_message(), QUEUE) is False
 
-    messaging.publish.assert_not_called()
+    destination, body, _ = _published(messaging)
+    assert destination == QUEUE
+    assert body["_retry_count"] == 1
+    assert body["metadata"]["retryReason"] == "handler_failure"
 
 
 def test_a_missing_neo4j_variable_hands_the_request_back(messaging, handler):
