@@ -7,7 +7,10 @@ import os
 
 import cartography.cli
 import utils.logger as lgr
+from libraries.awsmessaging import AwsMessaging
 from libraries.pubsublibrary import PubSubLibrary
+from utils.errors import AWSPermissionError
+from utils.errors import AWSRequestError
 from utils.errors import PubSubPublishError
 
 # Used by GCP Functions
@@ -591,6 +594,19 @@ def gitlab_process_request(logger, params):
     return {"status": "success"}
 
 
+def publish_to_topic(topic, message):
+    """Publish a JSON string to a request or result topic.
+
+    GCP (the default): a Pub/Sub topic name in the project CDX_PROJECT_ID.
+    EKS (CDX_RUN_AS=EKS, the git workers started by eks.py): the destination exactly as the sender wrote it in
+    requestTopic / resultTopic, an SNS topic ARN or an SQS queue URL or name.
+    """
+    if os.environ.get("CDX_RUN_AS") == "EKS":
+        return AwsMessaging().publish(topic, message)
+
+    return PubSubLibrary().publish(os.environ["CDX_PROJECT_ID"], message, topic)
+
+
 def publish_response(logger, body, resp, params):
     if resp.get("authFailed"):
         # Do not publish a snapshot or a failure. Rails errors the inventory
@@ -620,27 +636,23 @@ def publish_response(logger, body, resp, params):
         "dc": body.get("params", {}).get("workspace").get("data_center"),
     }
 
-    pubsub_helper = PubSubLibrary()
-
     status = None
     try:
         # If cartography processing response object contains `services` object that means pagination is in progress. push the message back to the same queue for continuation.
         if resp.get("services", None):
             if body.get("params", {}).get("requestTopic"):
                 # Result should be pushed to "requestTopic" passed in the request
-                status = pubsub_helper.publish(
-                    os.environ["CDX_PROJECT_ID"],
-                    json.dumps(payload),
+                status = publish_to_topic(
                     body.get("params", {}).get("requestTopic"),
+                    json.dumps(payload),
                 )
 
         elif body.get("params", {}).get("resultTopic"):
             if body.get("params", {}).get("partial"):
                 # In case of a partial request processing, result should be pushed to "resultTopic" passed in the request
-                status = pubsub_helper.publish(
-                    os.environ["CDX_PROJECT_ID"],
-                    json.dumps(payload),
+                status = publish_to_topic(
                     body.get("params", {}).get("resultTopic"),
+                    json.dumps(payload),
                 )
 
             else:
@@ -649,28 +661,25 @@ def publish_response(logger, body, resp, params):
             status = True
 
             if body.get("params", {}).get("iamEntitlementRequestTopic"):
-                status = pubsub_helper.publish(
-                    os.environ["CDX_PROJECT_ID"],
-                    json.dumps(params),
+                status = publish_to_topic(
                     body.get("params", {}).get("iamEntitlementRequestTopic"),
+                    json.dumps(params),
                 )
 
         else:
             logger.info("publishing results to CDX_CARTOGRAPHY_RESULT_TOPIC")
-            status = pubsub_helper.publish(
-                os.environ["CDX_PROJECT_ID"],
-                json.dumps(payload),
+            status = publish_to_topic(
                 os.environ["CDX_CARTOGRAPHY_RESULT_TOPIC"],
+                json.dumps(payload),
             )
 
             if body.get("params", {}).get("iamEntitlementRequestTopic"):
-                status = pubsub_helper.publish(
-                    os.environ["CDX_PROJECT_ID"],
-                    json.dumps(params),
+                status = publish_to_topic(
                     body.get("params", {}).get("iamEntitlementRequestTopic"),
+                    json.dumps(params),
                 )
 
-        logger.info(f"result published to PubSub with status: {status}")
+        logger.info(f"result published with status: {status}")
 
-    except PubSubPublishError as e:
-        logger.error(f"Failed while publishing response to PubSub: {str(e)}")
+    except (PubSubPublishError, AWSRequestError, AWSPermissionError) as e:
+        logger.error(f"Failed while publishing response: {str(e)}")
