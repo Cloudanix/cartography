@@ -105,6 +105,14 @@ classification in that case too — the condition-aware enrichment in this
 document is an enhancement over that baseline parser, not a replacement for
 accounts where it is unavailable.
 
+The external-access analyzer is looked up in the account's default region
+first, then in the other regions of the run: IAM roles are global, so the
+analyzer of any region reports them. `cdx_analyzer` is created, in the default
+region, only when no region has an account analyzer. A region the customer
+denies (IAM policy, SCP, region not enabled) counts as having none. Any other
+lookup error means nothing is created on that sync, because an analyzer may
+exist where the lookup failed.
+
 ### Classification rules
 
 1. Treat `isPublic` as authoritative: if it is `true`, classify the finding
@@ -226,4 +234,3 @@ graph schema.
 - Account with Access Analyzer disabled — same fallback path.
 - Finding whose principal list mixes a same-account and an external
   principal in one statement.
-

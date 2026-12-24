@@ -25,6 +25,7 @@ from cartography.intel.aws.permission_relationships import parse_statement_node
 from cartography.intel.aws.permission_relationships import principal_allowed_on_resource
 from cartography.intel.aws.util.arns import DEFAULT_PARTITION
 from cartography.intel.aws.util.arns import get_partition_from_params
+from cartography.util import is_aws_access_denied
 from cartography.util import run_cleanup_job
 from cartography.util import timeit
 
@@ -373,33 +374,73 @@ def get_role_list_data(boto3_session: boto3.session.Session) -> Dict:
     return {"Roles": roles}
 
 
-@timeit
-def get_external_access_roles(boto3_session: boto3.session.Session, common_job_parameters: Dict) -> List[Dict]:
+def _list_account_analyzers(boto3_session: boto3.session.Session, region: Optional[str]) -> List[Dict]:
+    """ACCOUNT analyzers of one region.
+
+    [] when the customer denies the region (IAM policy, SCP, region not enabled): an analyzer there could not
+    be read anyway. Any other error is raised, so nothing is created while a region's answer is unknown.
+    """
     try:
-        analyzer_client = boto3_session.client("accessanalyzer", region_name=common_job_parameters.get("DEFAULT_REGION", None))
-        # AWS allow to create only one analyzer per account per region with type (ACCOUNT, ORGANIZATION, ACCOUNT_UNUSED_ACCESS, and ORGANIZTAION_UNUSED_ACCESS) thats why uses analyzers_list index 0
-        analyzers_list = analyzer_client.list_analyzers(type="ACCOUNT").get("analyzers", [])
-        findings: List = []
-        if analyzers_list:
-            paginator = analyzer_client.get_paginator("list_findings_v2")
-            for page in paginator.paginate(
-                analyzerArn=analyzers_list[0].get("arn"),
-                # ARCHIVED too: customers archive the findings for vendors they approved, and those vendor roles
-                # must stay labelled. RESOLVED means the external access is gone.
-                filter={
-                    "resourceType": {"eq": ["AWS::IAM::Role"]},
-                    "status": {"eq": ["ACTIVE", "ARCHIVED"]},
-                },
-            ):
-                findings.extend(page.get("findings", []))
-            return findings
-        else:
-            analyzer_client.create_analyzer(
+        client = boto3_session.client("accessanalyzer", region_name=region)
+        return client.list_analyzers(type="ACCOUNT").get("analyzers", [])
+    except ClientError as e:
+        if is_aws_access_denied(e):
+            return []
+        raise
+
+
+def _find_account_analyzer(
+    boto3_session: boto3.session.Session, regions: List[Optional[str]],
+) -> Tuple[Optional[str], Optional[str]]:
+    """(region, arn) of the first ACCOUNT analyzer in `regions`, searched in order; (None, None) when none has one.
+
+    IAM roles are global, so the analyzer of any region reports their external-access findings.
+    """
+    # One ListAnalyzers per region, in sequence. Only accounts with no analyzer in the first region get past
+    # one call, and the list is a few dozen regions at most; run them in parallel if it shows in sync time.
+    for region in regions:
+        analyzers = _list_account_analyzers(boto3_session, region)
+        if analyzers:
+            # AWS allows one ACCOUNT analyzer per account per region, so index 0 is the only one.
+            return region, analyzers[0]["arn"]
+    return None, None
+
+
+@timeit
+def get_external_access_roles(
+    boto3_session: boto3.session.Session, common_job_parameters: Dict, regions: Optional[List[str]] = None,
+) -> List[Dict]:
+    """Access Analyzer external-access findings (ACTIVE and ARCHIVED) of the account's IAM roles.
+
+    The customer's ACCOUNT analyzer is read wherever it lives: the default region first, then the other
+    `regions` of the run (None: default region only). cdx_analyzer is created, in the default region, only
+    when no region has one; its findings arrive on a later sync. Returns [] on any failure.
+    """
+    default_region = common_job_parameters.get("DEFAULT_REGION", None)
+    search_regions = [default_region] + [r for r in (regions or []) if r != default_region]
+    try:
+        region, analyzer_arn = _find_account_analyzer(boto3_session, search_regions)
+        if analyzer_arn is None:
+            boto3_session.client("accessanalyzer", region_name=default_region).create_analyzer(
                 analyzerName=CDX_ANALYZER_NAME,
                 type="ACCOUNT",
                 tags=CDX_ANALYZER_TAGS,
             )
-            return findings
+            return []
+
+        findings: List = []
+        paginator = boto3_session.client("accessanalyzer", region_name=region).get_paginator("list_findings_v2")
+        for page in paginator.paginate(
+            analyzerArn=analyzer_arn,
+            # ARCHIVED too: customers archive the findings for vendors they approved, and those vendor roles
+            # must stay labelled. RESOLVED means the external access is gone.
+            filter={
+                "resourceType": {"eq": ["AWS::IAM::Role"]},
+                "status": {"eq": ["ACTIVE", "ARCHIVED"]},
+            },
+        ):
+            findings.extend(page.get("findings", []))
+        return findings
     except (ClientError, Exception) as e:
         logger.warning(f"Failed to get external roles. {e}")
         return []
@@ -1674,10 +1715,11 @@ def sync_roles(
     current_aws_account_id: str,
     aws_update_tag: int,
     common_job_parameters: Dict,
+    regions: Optional[List[str]] = None,
 ) -> None:
     logger.info("Syncing IAM roles for account '%s'.", current_aws_account_id)
     data = get_role_list_data(boto3_session)
-    external_access_roles = get_external_access_roles(boto3_session, common_job_parameters)
+    external_access_roles = get_external_access_roles(boto3_session, common_job_parameters, regions)
     data = transform_roles(boto3_session, data["Roles"], external_access_roles, common_job_parameters)
 
     logger.info(f"Total Roles: {len(data['Roles'])}")
@@ -1878,7 +1920,7 @@ def sync(
     # As such only policies that are attached to a user, role or group are synced
     sync_users(neo4j_session, boto3_session, current_aws_account_id, update_tag, common_job_parameters)
     sync_groups(neo4j_session, boto3_session, current_aws_account_id, update_tag, common_job_parameters)
-    sync_roles(neo4j_session, boto3_session, current_aws_account_id, update_tag, common_job_parameters)
+    sync_roles(neo4j_session, boto3_session, current_aws_account_id, update_tag, common_job_parameters, regions)
     sync_group_memberships(neo4j_session, boto3_session, current_aws_account_id, update_tag, common_job_parameters)
     sync_policies(neo4j_session, boto3_session, current_aws_account_id, update_tag, common_job_parameters)
 
