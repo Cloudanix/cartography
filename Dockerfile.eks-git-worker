@@ -1,0 +1,39 @@
+# Git inventory worker (github, gitlab, bitbucket) for EKS: KEDA ScaledJobs run it as `python eks.py`.
+# It replaces the GKE image whose command was `python gke.py`.
+#
+# Nothing is baked in. The pod sets the environment and mounts the secrets as files (Secrets Store CSI driver):
+# the Neo4j address and credentials are read from <name>_FILE paths at start-up, see eks.py.
+#
+# Build from the repository root:
+#   docker build -f Dockerfile.eks-git-worker -t git-cartography-worker .
+FROM python:3.14-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /srv/cartography
+
+# Dependencies first, so a code change does not reinstall them.
+COPY git.requirements.txt ./
+RUN pip install -r git.requirements.txt
+
+# Only what the worker imports (eks.py -> main.py -> cartography, cloudanix, libraries, utils).
+COPY cartography ./cartography/
+COPY cloudanix ./cloudanix/
+COPY libraries ./libraries/
+COPY utils ./utils/
+COPY main.py eks.py ./
+
+RUN python -m compileall -q .
+
+# Non-root, with a numeric id so Kubernetes can verify runAsNonRoot.
+RUN useradd --uid 1000 --create-home cdx
+USER 1000
+
+ARG CDX_APP_VERSION=unknown
+ARG CDX_SHORT_SHA=unknown
+ARG CDX_BUILD_TIME=unknown
+ENV CDX_APP_VERSION=${CDX_APP_VERSION} CDX_SHORT_SHA=${CDX_SHORT_SHA} CDX_BUILD_TIME=${CDX_BUILD_TIME}
+
+CMD ["python", "eks.py"]
