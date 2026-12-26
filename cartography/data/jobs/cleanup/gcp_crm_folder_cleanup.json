@@ -1,16 +1,10 @@
 {
 	"statements": [
 		{
-			"query": "MATCH (n:GCPFolder)-[:RESOURCE]->(:GCPProject{id: $GCP_PROJECT_ID})<-[:OWNER]-(:GCPOrganization{id:$GCP_ORGANIZATION_ID})<-[:OWNER]-(:CloudanixWorkspace{id: $WORKSPACE_ID}) WHERE n.lastupdated <> $UPDATE_TAG WITH n LIMIT $LIMIT_SIZE DETACH DELETE (n) return COUNT(*) as TotalCompleted",
-			"iterative": true,
-			"iterationsize": 100,
-			"__comment__": "Delete GCPFolders that no longer exist and detach them from all previously connected nodes"
-		},
-		{
 			"query": "MATCH (:GCPFolder)-[r:RESOURCE]-(:GCPFolder)-[:RESOURCE]->(:GCPProject{id: $GCP_PROJECT_ID})<-[:OWNER]-(:GCPOrganization{id:$GCP_ORGANIZATION_ID})<-[:OWNER]-(:CloudanixWorkspace{id: $WORKSPACE_ID}) WHERE r.lastupdated <> $UPDATE_TAG WITH distinct r LIMIT $LIMIT_SIZE DELETE (r) return COUNT(*) as TotalCompleted",
 			"iterative": true,
 			"iterationsize": 100,
-			"__comment__": "Remove GCP Folder-to-Folder relationships that are out of date."
+			"__comment__": "Remove GCP Folder-to-Folder relationships that are out of date. A GCPFolder node is shared by every project under it and its lastupdated is the last project sync's tag, so it is never deleted here; gcp_crm_project_cleanup.json removes a moved project's link to its old folder."
 		},
 		{
 			"query": "MATCH (:GCPFolder)<-[r:RESOURCE]-(:GCPOrganization)-[:RESOURCE]->(:GCPProject{id: $GCP_PROJECT_ID})<-[:OWNER]-(:GCPOrganization{id:$GCP_ORGANIZATION_ID})<-[:OWNER]-(:CloudanixWorkspace{id: $WORKSPACE_ID}) WHERE r.lastupdated <> $UPDATE_TAG WITH r LIMIT $LIMIT_SIZE DELETE (r) return COUNT(*) as TotalCompleted",

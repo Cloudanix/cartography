@@ -1,10 +1,10 @@
 {
 	"statements": [
 		{
-			"query": "MATCH (n:GCPOrganization)-[:RESOURCE]->(:GCPProject{id: $GCP_PROJECT_ID})<-[:OWNER]-(:GCPOrganization{id:$GCP_ORGANIZATION_ID})<-[:OWNER]-(:CloudanixWorkspace{id: $WORKSPACE_ID}) WHERE n.lastupdated < $UPDATE_TAG WITH n LIMIT $LIMIT_SIZE DETACH DELETE (n) return COUNT(*) as TotalCompleted",
+			"query": "MATCH (w:CloudanixWorkspace{id: $WORKSPACE_ID})-[:OWNER]->(o:GCPOrganization)-[r:OWNER]->(p:GCPProject{id: $GCP_PROJECT_ID})<-[:OWNER]-(:GCPOrganization{id:$GCP_ORGANIZATION_ID})<-[:OWNER]-(w) WHERE o.id <> $GCP_ORGANIZATION_ID AND r.lastupdated < $UPDATE_TAG AND NOT EXISTS { MATCH (other:CloudanixWorkspace)-[:OWNER]->(o) WHERE other.id <> $WORKSPACE_ID AND other.id IN p.workspace_ids } WITH r LIMIT $LIMIT_SIZE DELETE (r) return COUNT(*) as TotalCompleted",
 			"iterative": true,
 			"iterationsize": 100,
-			"__comment__": "Remove GCP organizations that are out of date."
+			"__comment__": "Remove the OWNER link from the organization this project used to belong to, unless another workspace still syncs the project through it. The GCPOrganization node is shared by every project under it and its lastupdated is the last project sync's tag, so it is never deleted here."
 		},
 		{
 			"query": "MATCH (:GCPOrganization)-[r:RESOURCE]->(:GCPProject{id: $GCP_PROJECT_ID})<-[:OWNER]-(:GCPOrganization{id:$GCP_ORGANIZATION_ID})<-[:OWNER]-(:CloudanixWorkspace{id: $WORKSPACE_ID}) WHERE r.lastupdated < $UPDATE_TAG WITH r LIMIT $LIMIT_SIZE DELETE (r) return COUNT(*) as TotalCompleted",
