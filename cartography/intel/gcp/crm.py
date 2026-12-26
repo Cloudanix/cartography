@@ -314,7 +314,7 @@ def read_project_organization_id(neo4j_session: neo4j.Session, workspace_id: str
 @timeit
 def cleanup_gcp_organizations(neo4j_session: neo4j.Session, common_job_parameters: Dict) -> None:
     """
-    Remove stale GCP organizations and their relationships
+    Remove the synced project's stale links to GCP organizations; the organization nodes are shared and stay
     :param neo4j_session: The Neo4j session
     :param common_job_parameters: Parameters to carry to the cleanup job
     :return: Nothing
