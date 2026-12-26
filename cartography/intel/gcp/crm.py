@@ -48,7 +48,7 @@ def get_gcp_folders(crm_v2: Resource) -> List[Resource]:
     """
     Return list of GCP folders that the crm_v2 resource object has permissions to access.
     Returns empty list if we are unable to enumerate folders (e.g. no access); raises on a transient 5xx/429,
-    since an empty list makes the folder cleanup delete every folder.
+    since an empty list makes the folder cleanup remove the links between folders.
     :param crm_v2: The Compute Resource Manager v2 resource object created by `googleapiclient.discovery.build()`.
     See https://googleapis.github.io/google-api-python-client/docs/epy/googleapiclient.discovery-module.html#build.
     :return: List of GCP folders. See https://cloud.google.com/resource-manager/reference/rest/v2/folders/list.
@@ -325,7 +325,7 @@ def cleanup_gcp_organizations(neo4j_session: neo4j.Session, common_job_parameter
 @timeit
 def cleanup_gcp_folders(neo4j_session: neo4j.Session, common_job_parameters: Dict) -> None:
     """
-    Remove stale GCP folders and their relationships
+    Remove stale links above the synced project's folders; the folder nodes are shared and stay
     :param neo4j_session: The Neo4j session
     :param common_job_parameters: Parameters to carry to the cleanup job
     :return: Nothing
