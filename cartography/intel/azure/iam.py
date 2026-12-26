@@ -1236,48 +1236,42 @@ def get_roles_list(
     client: AuthorizationManagementClient,
     common_job_parameters: Dict,
 ) -> List[Dict]:
-    try:
-        role_definitions_list = list(
-            map(lambda x: x.as_dict(), client.role_definitions.list(scope=f"/subscriptions/{subscription_id}")),
-        )
-        for role in role_definitions_list:
-            role["role_owner_type"] = _azure_role_managed_type(role)
-            role["managed_type"] = role["role_owner_type"]
+    """
+    Role definitions of one subscription. A failed or refused call raises: [] would let the roles cleanup delete the
+    roles the graph already holds.
+    """
+    role_definitions_list = list(
+        map(lambda x: x.as_dict(), client.role_definitions.list(scope=f"/subscriptions/{subscription_id}")),
+    )
+    for role in role_definitions_list:
+        role["role_owner_type"] = _azure_role_managed_type(role)
+        role["managed_type"] = role["role_owner_type"]
 
-            role["identity_id"] = role["id"].split("/")[-1]
-            role["consolelink"] = safe_console_link(role["id"], common_job_parameters)
-            permissions = []
-            data_actions = []
-            not_data_actions = []
-            for permission in role.get("permissions", []):
-                for action in permission.get("actions", []):
-                    permissions.append(action)
-                # Kept out of the flat list: its readers match control-plane prefixes and cannot apply NotDataActions.
-                data_actions.extend(permission.get("data_actions") or [])
-                not_data_actions.extend(permission.get("not_data_actions") or [])
-            role["permissions"] = list(set(permissions))
-            role["data_actions"] = sorted(set(data_actions))
-            role["not_data_actions"] = sorted(set(not_data_actions))
+        role["identity_id"] = role["id"].split("/")[-1]
+        role["consolelink"] = safe_console_link(role["id"], common_job_parameters)
+        permissions = []
+        data_actions = []
+        not_data_actions = []
+        for permission in role.get("permissions", []):
+            for action in permission.get("actions", []):
+                permissions.append(action)
+            # Kept out of the flat list: its readers match control-plane prefixes and cannot apply NotDataActions.
+            data_actions.extend(permission.get("data_actions") or [])
+            not_data_actions.extend(permission.get("not_data_actions") or [])
+        role["permissions"] = list(set(permissions))
+        role["data_actions"] = sorted(set(data_actions))
+        role["not_data_actions"] = sorted(set(not_data_actions))
 
-        return role_definitions_list
-
-    except HttpResponseError as e:
-        logger.warning(f"Error while retrieving roles - {e}")
-        return []
+    return role_definitions_list
 
 
 @timeit
 def get_role_assignments(client: AuthorizationManagementClient, common_job_parameters: Dict) -> List[Dict]:
-    try:
-        role_assignments_list = list(
-            map(lambda x: x.as_dict(), client.role_assignments.list()),
-        )
-
-        return role_assignments_list
-
-    except HttpResponseError as e:
-        logger.warning(f"Error while retrieving roles - {e}")
-        return []
+    """
+    Role assignments of the client's subscription. Raises on failure, like get_roles_list: [] would let the cleanup
+    delete the ASSUME_ROLE links of live assignments.
+    """
+    return list(map(lambda x: x.as_dict(), client.role_assignments.list()))
 
 
 @timeit

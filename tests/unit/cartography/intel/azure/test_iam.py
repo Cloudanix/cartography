@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
+from azure.core.exceptions import HttpResponseError
+from azure.core.exceptions import ServiceRequestError
 
 from cartography.intel.azure import iam
 from cartography.intel.azure.util import console_link
@@ -262,3 +264,79 @@ def test_role_definitions_client_uses_an_api_version_with_data_actions():
     assert client._get_api_version("role_definitions") == iam.ROLE_DEFINITIONS_API_VERSION
     permission_model = client.models(iam.ROLE_DEFINITIONS_API_VERSION).Permission
     assert "data_actions" in permission_model._attribute_map
+
+
+def _http_error(status_code):
+    return HttpResponseError(response=MagicMock(status_code=status_code, reason="error"))
+
+
+def _paged(items, error=None):
+    """A lazy Azure pager: yields the items, then fails on the next page when an error is given."""
+    yield from items
+    if error:
+        raise error
+
+
+def _sync_roles(monkeypatch, role_definitions, role_assignments):
+    """Run sync_roles against fake Azure clients. Returns the mock holding the ordered Neo4j steps."""
+    definitions_client, assignments_client, steps = MagicMock(), MagicMock(), MagicMock()
+    definitions_client.role_definitions.list.return_value = role_definitions
+    assignments_client.role_assignments.list.return_value = role_assignments
+    monkeypatch.setattr(iam, "get_role_definitions_client", lambda *_: definitions_client)
+    monkeypatch.setattr(iam, "get_authorization_client", lambda *_: assignments_client)
+    monkeypatch.setattr(iam, "load_roles", steps.load_roles)
+    monkeypatch.setattr(iam, "run_cleanup_job", steps.run_cleanup_job)
+    credentials = SimpleNamespace(arm_credentials=MagicMock(), subscription_id="sub-1")
+
+    def run():
+        iam.sync_roles(MagicMock(), credentials, CUSTOMER_TENANT, 123, {"UPDATE_TAG": 123})
+
+    return run, steps
+
+
+# 403: a refused read is not proof that the roles are gone. ServiceRequestError is not an HttpResponseError.
+@pytest.mark.parametrize("error", [_http_error(403), _http_error(429), _http_error(503), ServiceRequestError("reset")])
+@pytest.mark.parametrize("failing", ["role_definitions", "role_assignments"])
+def test_sync_roles_failed_fetch_neither_loads_nor_cleans_up(monkeypatch, failing, error):
+    # The first page succeeds and the second fails: a partial list must not reach the cleanup either.
+    role = _role_definition("Reader", ["*/read"], [], [])
+    assignment = MagicMock()
+    assignment.as_dict.return_value = {"principal_id": "p-1", "role_definition_id": "role-1"}
+    run, steps = _sync_roles(
+        monkeypatch,
+        _paged([role], error if failing == "role_definitions" else None),
+        _paged([assignment], error if failing == "role_assignments" else None),
+    )
+
+    with pytest.raises(type(error)):
+        run()
+
+    assert steps.mock_calls == []
+
+
+@pytest.mark.parametrize("role_names", [[], ["Reader"]])
+def test_sync_roles_successful_fetch_loads_then_cleans_up(monkeypatch, role_names):
+    # An empty answer from a successful call is real: the cleanup still removes outdated roles.
+    roles = [_role_definition(name, ["*/read"], [], []) for name in role_names]
+    run, steps = _sync_roles(monkeypatch, _paged(roles), _paged([]))
+
+    run()
+
+    load, cleanup = steps.mock_calls
+    assert load[0] == "load_roles"
+    assert [role["role_name"] for role in load[1][2]] == role_names
+    assert cleanup[0] == "run_cleanup_job"
+    assert cleanup[1][0] == "azure_import_tenant_roles_cleanup.json"
+
+
+def test_async_sync_logs_a_failed_role_fetch_and_skips_used_state(monkeypatch, caplog):
+    set_used_state = MagicMock()
+    monkeypatch.setattr(iam, "sync_roles", MagicMock(side_effect=_http_error(403)))
+    monkeypatch.setattr(iam, "set_used_state", set_used_state)
+    credentials = SimpleNamespace(subscription_id="sub-1")
+    params = {"DEFAULT_SUBSCRIPTION": "another-subscription"}
+
+    asyncio.run(iam.async_sync(MagicMock(), credentials, CUSTOMER_TENANT, 123, params))
+
+    set_used_state.assert_not_called()
+    assert "exception from IAM" in caplog.text
