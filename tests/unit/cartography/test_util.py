@@ -17,6 +17,30 @@ from cartography.util import batch
 from cartography.util import run_analysis_and_ensure_deps
 
 
+def test_cleanup_is_skipped_after_aws_credential_refresh_failure(mocker):
+    from cartography.intel.aws.credentials import reset_refresh_failure
+    from cartography.intel.aws import credentials as aws_credentials
+    from cartography.graph.job import GraphJob
+    from cartography.models.aws.ec2.networkinterfaces import EC2NetworkInterfaceSchema
+
+    reset_refresh_failure()
+    aws_credentials._mark_refresh_failed({})
+    statement_run = mocker.patch("cartography.graph.statement.GraphStatement.run")
+    params = {
+        "UPDATE_TAG": 1,
+        "AWS_ID": "1",
+        "ORGANIZATION_ID": "o-1",
+        "WORKSPACE_ID": "ws-1",
+        "LIMIT_SIZE": 100,
+    }
+
+    GraphJob.from_node_schema(EC2NetworkInterfaceSchema(), params).run(mocker.Mock())
+    util.run_cleanup_job("aws_import_principals_cleanup.json", mocker.Mock(), params)
+
+    statement_run.assert_not_called()
+    reset_refresh_failure()
+
+
 def test_run_analysis_job_default_package(mocker):
     mocker.patch('cartography.util.GraphJob')
     read_text_mock = mocker.patch('cartography.util.read_text')

@@ -74,12 +74,19 @@ class GraphJob:
     A job that will run against the cartography graph. A job is a sequence of statements which execute sequentially.
     """
 
-    def __init__(self, name: str, statements: List[GraphStatement], short_name: Optional[str] = None):
+    def __init__(
+        self,
+        name: str,
+        statements: List[GraphStatement],
+        short_name: Optional[str] = None,
+        is_cleanup: bool = False,
+    ):
         # E.g. "Okta intel module cleanup"
         self.name = name
         self.statements: List[GraphStatement] = statements
         # E.g. "okta_import_cleanup"
         self.short_name = short_name
+        self.is_cleanup = is_cleanup
 
     def merge_parameters(self, parameters: Dict) -> None:
         """
@@ -92,6 +99,16 @@ class GraphJob:
         """
         Run the job. This will execute all statements sequentially.
         """
+        if self.is_cleanup:
+            # Schema cleanups and JSON cleanup jobs both land here. A swallowed AWS refresh
+            # failure can leave a partial read; deleting unmatched nodes would drop live assets.
+            from cartography.intel.aws.credentials import refresh_failed
+            if refresh_failed():
+                logger.error(
+                    "Skipping cleanup job '%s' because AWS credential refresh failed",
+                    self.name,
+                )
+                return
         logger.debug("Starting job '%s'.", self.name)
         for stm in self.statements:
             retries = 0
@@ -140,7 +157,7 @@ class GraphJob:
         }
 
     @classmethod
-    def from_json(cls, blob: str, short_name: str = None, parameters: Dict = None):
+    def from_json(cls, blob: str, short_name: str = None, parameters: Dict = None, is_cleanup: bool = False):
         """
         Create a job from a JSON blob.
         """
@@ -150,7 +167,7 @@ class GraphJob:
             for statement in statements:
                 statement.query = statement.query.replace('<-(m)-', f"<-(:{parameters['service_label']})-")
         name = data["name"]
-        return cls(name, statements, short_name)
+        return cls(name, statements, short_name, is_cleanup=is_cleanup)
 
     @classmethod
     def from_node_schema(
@@ -186,6 +203,7 @@ class GraphJob:
             f"Cleanup {node_schema.label}",
             statements,
             node_schema.label,
+            is_cleanup=True,
         )
 
     @classmethod
@@ -203,7 +221,12 @@ class GraphJob:
 
     @classmethod
     def run_from_json(
-        cls, neo4j_session: neo4j.Session, blob: str, parameters: Dict, short_name: Optional[str] = None,
+        cls,
+        neo4j_session: neo4j.Session,
+        blob: str,
+        parameters: Dict,
+        short_name: Optional[str] = None,
+        is_cleanup: bool = False,
     ) -> None:
         """
         Run a job from a JSON blob. This will deserialize the job and execute all statements sequentially.
@@ -211,7 +234,7 @@ class GraphJob:
         if not parameters:
             parameters = {}
 
-        job: GraphJob = cls.from_json(blob, short_name, parameters)
+        job: GraphJob = cls.from_json(blob, short_name, parameters, is_cleanup=is_cleanup)
         job.merge_parameters(parameters)
         job.run(neo4j_session)
 

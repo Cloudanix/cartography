@@ -42,7 +42,7 @@ def make_aws_sync_test_kwargs(neo4j_session: neo4j.Session, mock_boto3_session: 
 
 
 @mock.patch.object(cartography.intel.aws.organizations, 'sync', return_value=None)
-@mock.patch('cartography.intel.aws.boto3.Session')
+@mock.patch('cartography.intel.aws.credentials.boto3.Session')
 @mock.patch.object(cartography.intel.aws, '_sync_one_account', return_value=None)
 @mock.patch.object(cartography.intel.aws, '_autodiscover_accounts', return_value=None)
 @mock.patch.object(cartography.intel.aws, 'run_cleanup_job', return_value=None)
@@ -82,7 +82,7 @@ def test_sync_multiple_accounts(
     assert mock_cleanup.call_count == 1
 
 
-@mock.patch('cartography.intel.aws.boto3.Session')
+@mock.patch('cartography.intel.aws.credentials.boto3.Session')
 @mock.patch('cartography.intel.aws.organizations')
 @mock.patch.object(cartography.intel.aws, '_sync_multiple_accounts', return_value=True)
 @mock.patch.object(cartography.intel.aws, '_perform_aws_analysis', return_value=None)
@@ -111,7 +111,7 @@ def test_start_aws_ingestion(mock_perform_analysis, mock_sync_multiple, mock_org
     )
 
 
-@mock.patch('cartography.intel.aws.boto3.Session')
+@mock.patch('cartography.intel.aws.credentials.boto3.Session')
 @mock.patch('cartography.intel.aws.organizations.get_aws_accounts_from_botocore_config')
 @mock.patch.object(cartography.intel.aws, '_sync_one_account', return_value=None)
 @mock.patch.object(cartography.intel.aws, '_perform_aws_analysis', return_value=None)
@@ -143,7 +143,7 @@ def test_start_aws_ingestion_raises_aggregated_exceptions_with_aws_best_effort_m
     assert mock_perform_analysis.call_count == 0
 
 
-@mock.patch('cartography.intel.aws.boto3.Session')
+@mock.patch('cartography.intel.aws.credentials.boto3.Session')
 @mock.patch('cartography.intel.aws.organizations.get_aws_accounts_from_botocore_config')
 @mock.patch.object(cartography.intel.aws, '_sync_one_account', return_value=None)
 @mock.patch.object(cartography.intel.aws, '_perform_aws_analysis', return_value=None)
@@ -172,7 +172,7 @@ def test_start_aws_ingestion_raises_one_exception_without_aws_best_effort_mode(
     assert mock_perform_analysis.call_count == 0
 
 
-@mock.patch('cartography.intel.aws.boto3.Session')
+@mock.patch('cartography.intel.aws.credentials.boto3.Session')
 @mock.patch('cartography.intel.aws.organizations.get_aws_accounts_from_botocore_config')
 @mock.patch.object(cartography.intel.aws, '_sync_one_account', return_value=None)
 @mock.patch.object(cartography.intel.aws, '_perform_aws_analysis', return_value=None)
@@ -196,7 +196,7 @@ def test_start_aws_ingestion_does_cleanup(
     assert mock_run_cleanup_job.call_count == 1
 
 
-@mock.patch('cartography.intel.aws.boto3.Session')
+@mock.patch('cartography.intel.aws.credentials.boto3.Session')
 @mock.patch.dict('cartography.intel.aws.RESOURCE_FUNCTIONS', AWS_RESOURCE_FUNCTIONS_STUB)
 @mock.patch.object(cartography.intel.aws.resourcegroupstaggingapi, 'sync', return_value=None)
 @mock.patch('cartography.intel.aws.permission_relationships.sync')
@@ -219,7 +219,7 @@ def test_sync_one_account_all_sync_functions(
     assert mock_cleanup.call_count == 0
 
 
-@mock.patch('cartography.intel.aws.boto3.Session')
+@mock.patch('cartography.intel.aws.credentials.boto3.Session')
 @mock.patch.dict('cartography.intel.aws.RESOURCE_FUNCTIONS', AWS_RESOURCE_FUNCTIONS_STUB)
 @mock.patch.object(cartography.intel.aws.resourcegroupstaggingapi, 'sync', return_value=None)
 @mock.patch('cartography.intel.aws.permission_relationships.sync')

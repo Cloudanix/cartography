@@ -288,6 +288,7 @@ def run_cleanup_job(
             ),
             common_job_parameters,
             get_job_shortname(filename),
+            is_cleanup=True,
         )
 
     except Exception as e:
