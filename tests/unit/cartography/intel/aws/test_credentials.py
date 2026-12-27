@@ -18,7 +18,8 @@ from cartography.intel.aws.credentials import session_from_credentials
 
 
 @pytest.fixture(autouse=True)
-def _reset_refresh_failure():
+def _reset_refresh_failure(monkeypatch):
+    monkeypatch.setattr("cartography.intel.aws.credentials._REFRESH_RETRY_SECONDS", 0)
     reset_refresh_failure()
     yield
     reset_refresh_failure()
@@ -88,6 +89,7 @@ def test_refresh_failure_raises_and_keeps_the_old_keys():
 
     assert creds["aws_access_key_id"] == "old-key"
     assert refresh_failed(creds)
+    assert refresh.call_count == 3
 
 
 def test_self_credentials_are_not_refreshed():
@@ -157,7 +159,45 @@ def test_refresh_failure_blocks_cleanup_until_reset():
         ensure_fresh_credentials(creds)
 
     assert refresh_failed()
-    reset_refresh_failure()
+    reset_refresh_failure(creds)
+    assert not refresh_failed()
+    assert "_refresh_failed" not in creds
+
+
+def test_successful_refresh_does_not_clear_an_earlier_failure():
+    refresh = MagicMock(side_effect=[RuntimeError("throttled"), RuntimeError("throttled"), RuntimeError("throttled"), _fresh_creds()])
+    creds = _assumerole_creds(datetime.now(timezone.utc) + timedelta(minutes=1), refresh)
+
+    with pytest.raises(CredentialRefreshError):
+        ensure_fresh_credentials(creds)
+    assert refresh_failed()
+
+    creds["expiration"] = datetime.now(timezone.utc) + timedelta(minutes=1)
+    ensure_fresh_credentials(creds)
+
+    assert creds["aws_access_key_id"] == "new-key"
+    assert refresh_failed()
+
+
+def test_force_refresh_skips_when_another_thread_already_renewed_the_key():
+    refresh = MagicMock(return_value=_fresh_creds())
+    creds = _assumerole_creds(datetime.now(timezone.utc) + timedelta(minutes=20), refresh)
+    creds["aws_access_key_id"] = "new-key"
+
+    ensure_fresh_credentials(creds, force=True, stale_key_id="old-key")
+
+    refresh.assert_not_called()
+    assert creds["aws_access_key_id"] == "new-key"
+
+
+def test_refresh_retries_a_transient_assume_error():
+    refresh = MagicMock(side_effect=[RuntimeError("throttled"), _fresh_creds()])
+    creds = _assumerole_creds(datetime.now(timezone.utc) + timedelta(minutes=1), refresh)
+
+    ensure_fresh_credentials(creds)
+
+    assert refresh.call_count == 2
+    assert creds["aws_access_key_id"] == "new-key"
     assert not refresh_failed()
 
 

@@ -13,7 +13,8 @@ from cartography.intel.aws.credentials import reset_refresh_failure
 
 
 @pytest.fixture(autouse=True)
-def _reset_refresh_failure():
+def _reset_refresh_failure(monkeypatch):
+    monkeypatch.setattr("cartography.intel.aws.credentials._REFRESH_RETRY_SECONDS", 0)
     reset_refresh_failure()
     yield
     reset_refresh_failure()

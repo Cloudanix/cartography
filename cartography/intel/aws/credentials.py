@@ -7,6 +7,7 @@ again if a forced refresh is requested after ExpiredToken.
 """
 import logging
 import threading
+import time
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -37,6 +38,8 @@ _REFRESH_FAILED_KEY = "_refresh_failed"
 _REFRESH_METHOD = "cdx-assumerole"
 _REFRESH_STATE_LOCK = threading.Lock()
 _REFRESH_FAILED = False
+_REFRESH_ATTEMPTS = 3
+_REFRESH_RETRY_SECONDS = 1
 _CREDENTIAL_KEYS = (
     "aws_access_key_id",
     "aws_secret_access_key",
@@ -75,11 +78,13 @@ def refresh_failed(creds: Any = None) -> bool:
     return isinstance(creds, dict) and bool(creds.get(_REFRESH_FAILED_KEY))
 
 
-def reset_refresh_failure() -> None:
-    """Clear the process-wide refresh failure flag at the start of an AWS sync."""
+def reset_refresh_failure(creds: Any = None) -> None:
+    """Clear the run-scoped refresh failure flag. Call at the start and end of an AWS sync."""
     global _REFRESH_FAILED
     with _REFRESH_STATE_LOCK:
         _REFRESH_FAILED = False
+    if isinstance(creds, dict):
+        creds.pop(_REFRESH_FAILED_KEY, None)
 
 
 def _mark_refresh_failed(creds: Dict[str, Any]) -> None:
@@ -87,13 +92,6 @@ def _mark_refresh_failed(creds: Dict[str, Any]) -> None:
     creds[_REFRESH_FAILED_KEY] = True
     with _REFRESH_STATE_LOCK:
         _REFRESH_FAILED = True
-
-
-def _clear_refresh_failed(creds: Dict[str, Any]) -> None:
-    global _REFRESH_FAILED
-    creds.pop(_REFRESH_FAILED_KEY, None)
-    with _REFRESH_STATE_LOCK:
-        _REFRESH_FAILED = False
 
 
 def session_from_credentials(creds: Dict[str, Any]) -> boto3.session.Session:
@@ -115,12 +113,17 @@ def session_from_credentials(creds: Dict[str, Any]) -> boto3.session.Session:
     raise CredentialRefreshError(f"Unsupported AWS credential type: {creds.get('type')}")
 
 
-def ensure_fresh_credentials(creds: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
+def ensure_fresh_credentials(
+    creds: Dict[str, Any],
+    force: bool = False,
+    stale_key_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """Re-assume when the token is inside the refresh window, or when `force` is set.
 
     No-op when the credentials are not assumerole, or when no refresh callback was attached
     (local CLI runs). Refresh failure raises CredentialRefreshError so the subrun stops
-    instead of continuing on expired keys.
+    instead of continuing on expired keys. A failure stays set for the rest of the run so a
+    later successful refresh cannot re-enable cleanup for a service that already lost data.
     """
     if not isinstance(creds, dict) or creds.get("type") != "assumerole":
         return creds
@@ -131,21 +134,37 @@ def ensure_fresh_credentials(creds: Dict[str, Any], force: bool = False) -> Dict
     lock = creds.setdefault(_REFRESH_LOCK_KEY, threading.Lock())
 
     with lock:
+        if force and stale_key_id and creds.get("aws_access_key_id") != stale_key_id:
+            return creds
         if not force and not _expires_soon(creds.get("expiration")):
             return creds
-        logger.info("Refreshing AWS assumerole credentials")
-        try:
-            fresh = refresh()
-        except Exception as e:
-            _mark_refresh_failed(creds)
-            logger.error("Failed to refresh AWS assumerole credentials: %s", e)
-            raise CredentialRefreshError("Failed to refresh AWS assumerole credentials") from e
+        logger.info("Refreshing AWS assumerole session")
+        fresh = _refresh_with_retries(creds, refresh)
         if not isinstance(fresh, dict) or not fresh.get("aws_access_key_id"):
             _mark_refresh_failed(creds)
             raise CredentialRefreshError("Credential refresh returned no usable keys")
         _apply_fresh_credentials(creds, fresh)
-        _clear_refresh_failed(creds)
         return creds
+
+
+def _refresh_with_retries(creds: Dict[str, Any], refresh: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
+    last_error: Optional[BaseException] = None
+    for attempt in range(1, _REFRESH_ATTEMPTS + 1):
+        try:
+            return refresh()
+        except Exception as e:
+            last_error = e
+            logger.warning(
+                "AWS assumerole refresh attempt %s of %s failed: %s",
+                attempt,
+                _REFRESH_ATTEMPTS,
+                type(e).__name__,
+            )
+            if attempt < _REFRESH_ATTEMPTS:
+                time.sleep(_REFRESH_RETRY_SECONDS)
+    _mark_refresh_failed(creds)
+    logger.error("Failed to refresh AWS assumerole session")
+    raise CredentialRefreshError("Failed to refresh AWS assumerole session") from last_error
 
 
 def attach_refresh(creds: Dict[str, Any], refresh: Callable[[], Dict[str, Any]]) -> Dict[str, Any]:
@@ -161,9 +180,10 @@ def _refreshable_session(creds: Dict[str, Any]) -> boto3.session.Session:
     def refresh_using() -> Dict[str, str]:
         # Botocore calls this when this session is inside the refresh window.
         # Reuse keys another worker already renewed; otherwise assume again.
+        stale_key_id = creds.get("aws_access_key_id")
         ensure_fresh_credentials(creds)
         if _expires_soon(creds.get("expiration")):
-            ensure_fresh_credentials(creds, force=True)
+            ensure_fresh_credentials(creds, force=True, stale_key_id=stale_key_id)
         return _credential_metadata(creds)
 
     refreshable = RefreshableCredentials.create_from_metadata(

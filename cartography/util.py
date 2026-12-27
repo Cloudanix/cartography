@@ -279,12 +279,6 @@ def run_cleanup_job(
     package: str = "cartography.data.jobs.cleanup",
     retry: int = 1,
 ) -> None:
-    # A failed AWS token refresh can be swallowed by a service list call. Skipping cleanup
-    # keeps the previous graph nodes until a later successful sync can refresh them.
-    from cartography.intel.aws.credentials import refresh_failed
-    if refresh_failed():
-        logger.error("Skipping cleanup job %s because AWS credential refresh failed", filename)
-        return
     try:
         GraphJob.run_from_json(
             neo4j_session,
@@ -294,6 +288,7 @@ def run_cleanup_job(
             ),
             common_job_parameters,
             get_job_shortname(filename),
+            is_cleanup=True,
         )
 
     except Exception as e:

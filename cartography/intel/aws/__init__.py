@@ -124,6 +124,7 @@ def _run_aws_service(service_func, sync_args, creds):
     """Run one AWS service, refreshing credentials first and retrying once on ExpiredToken."""
     if aws_credentials.can_build_session(creds):
         sync_args["boto3_session"] = aws_credentials.session_from_credentials(creds)
+    stale_key_id = creds.get("aws_access_key_id") if isinstance(creds, dict) else None
     try:
         result = service_func(**sync_args)
     except CredentialRefreshError:
@@ -134,7 +135,11 @@ def _run_aws_service(service_func, sync_args, creds):
         if not aws_credentials.is_expired_token_error(e) or not aws_credentials.can_build_session(creds):
             raise
         logger.info("AWS credentials expired during sync; refreshing and retrying once")
-        aws_credentials.ensure_fresh_credentials(creds, force=True)
+        aws_credentials.ensure_fresh_credentials(
+            creds,
+            force=True,
+            stale_key_id=stale_key_id,
+        )
         sync_args["boto3_session"] = aws_credentials.session_from_credentials(creds)
         result = service_func(**sync_args)
     if aws_credentials.refresh_failed(creds):
@@ -183,8 +188,6 @@ def concurrent_execution(
         )
 
         _run_aws_service(service_func, sync_args, creds)
-        if aws_credentials.refresh_failed(creds):
-            raise CredentialRefreshError("Failed to refresh AWS assumerole credentials")
         _result = round(time.perf_counter() - tic, 4)
     except CredentialRefreshError:
         raise
@@ -234,7 +237,7 @@ def _sync_one_account(
         )
         return
     logger.info(f"aws account={current_aws_account_id}: starting full sync")
-    aws_credentials.reset_refresh_failure()
+    aws_credentials.reset_refresh_failure(creds)
     boto3_session = _session_for_sync(creds, boto3_session)
     regions = _resolve_sync_regions(boto3_session, current_aws_account_id, regions)
     excluded = getattr(config, "aws_excluded_regions", None)
@@ -273,10 +276,6 @@ def _sync_one_account(
                     _svc_err: Dict = {}
                     try:
                         _run_aws_service(RESOURCE_FUNCTIONS[func_name], sync_args, creds)
-                        if aws_credentials.refresh_failed(creds):
-                            raise CredentialRefreshError(
-                                "Failed to refresh AWS assumerole credentials",
-                            )
                     except CredentialRefreshError:
                         raise
                     except Exception as e:
@@ -367,10 +366,7 @@ def _sync_one_account(
 
                 for future in as_completed(futures):
                     _fn = futures[future]
-                    try:
-                        _elapsed = future.result()
-                    except CredentialRefreshError:
-                        raise
+                    _elapsed = future.result()
                     if _elapsed is not None:
                         _service_timings[_fn] = _elapsed
                     else:
@@ -689,6 +685,17 @@ def _get_account_partition(boto3_session: boto3.session.Session, config: Config)
 
 @timeit
 def start_aws_ingestion(neo4j_session: neo4j.Session, config: Config) -> None:
+    creds = getattr(config, "credentials", None)
+    aws_credentials.reset_refresh_failure(creds)
+    try:
+        return _start_aws_ingestion(neo4j_session, config)
+    finally:
+        # Keep the failure flag for the whole AWS run, then clear it so a later Azure sync
+        # in the same process still runs its cleanup jobs.
+        aws_credentials.reset_refresh_failure(creds)
+
+
+def _start_aws_ingestion(neo4j_session: neo4j.Session, config: Config) -> None:
     common_job_parameters = {
         "UPDATE_TAG": config.update_tag,
         "permission_relationships_file": config.permission_relationships_file,
@@ -712,7 +719,6 @@ def start_aws_ingestion(neo4j_session: neo4j.Session, config: Config) -> None:
     try:
         # boto3_session = boto3.Session()
 
-        aws_credentials.reset_refresh_failure()
         boto3_session = aws_credentials.session_from_credentials(config.credentials)
 
     except (botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError) as e:
