@@ -308,7 +308,7 @@ def process_request(context, args, retry=0):
                     "redirect_uri": os.environ.get("CDX_AZURE_REDIRECT_URI"),
                     "subscription_id": args.get("workspace", {}).get("account_id"),
                     "tenant_id": args.get("tenantId"),
-                    "refresh_token": get_header(args, HEADER_AZURE_REFRESH_TOKEN) or args.get("refreshToken"),
+                    "refresh_token": get_header(args, HEADER_AZURE_REFRESH_TOKEN),
                     "graph_scope": os.environ.get("CDX_AZURE_GRAPH_SCOPE"),
                     "azure_scope": os.environ.get("CDX_AZURE_AZURE_SCOPE"),
                     "default_graph_scope": os.environ.get(
@@ -565,7 +565,7 @@ def request_log_context(args):
         "sessionString": args.get("sessionString"),
         "dc": args.get("dc"),
         "workspace": args.get("workspace"),
-        "externalRoleArn": get_header(args, HEADER_AWS_EXTERNAL_ROLE_ARN) or args.get("externalRoleArn"),
+        "externalRoleArn": get_header(args, HEADER_AWS_EXTERNAL_ROLE_ARN),
     }
 
 
@@ -603,8 +603,8 @@ def get_auth_creds(context, args):
     if context.app_env == "PRODUCTION" or context.app_env == "DEBUG":
         auth_params = {
             "customer_role_session_name": args.get("sessionString"),
-            "customer_role_arn": get_header(args, HEADER_AWS_EXTERNAL_ROLE_ARN) or args.get("externalRoleArn"),
-            "customer_external_id": get_header(args, HEADER_AWS_EXTERNAL_ID) or args.get("externalId"),
+            "customer_role_arn": get_header(args, HEADER_AWS_EXTERNAL_ROLE_ARN),
+            "customer_external_id": get_header(args, HEADER_AWS_EXTERNAL_ID),
             # Cloudanix-account role of this source; validated by AuthLibrary.resolve_cdx_role_arn.
             "cdx_customer_assume_role_arn": get_header(args, HEADER_AWS_CDX_CUSTOMER_ASSUME_ROLE_ARN) or
             args.get("cdxCustomerAssumeRoleArn"),
@@ -636,10 +636,8 @@ def get_logging_account_auth_creds(context, args):
     logging_account = args.get("loggingAccount", {})
 
     if context.app_env == "PRODUCTION" or context.app_env == "DEBUG":
-        role_arn = get_header(args, HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ROLE_ARN) or logging_account.get(
-            "externalRoleArn",
-        )
-        external_id = get_header(args, HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ID) or logging_account.get("externalId")
+        role_arn = get_header(args, HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ROLE_ARN)
+        external_id = get_header(args, HEADER_AWS_LOGGING_ACCOUNT_EXTERNAL_ID)
         for key, value in (("externalRoleArn", role_arn), ("externalId", external_id)):
             if not value:
                 message = f"loggingAccount.{key} is missing"

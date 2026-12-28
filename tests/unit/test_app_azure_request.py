@@ -29,8 +29,8 @@ def test_refresh_token_header_wins_over_body(name, body):
 
 
 @pytest.mark.parametrize("request_headers", [{}, {"headers": {}}, {"headers": {"x-cloudanix-azure-refresh-token": ""}}])
-def test_refresh_token_falls_back_to_body(request_headers):
-    assert _sync_body(refreshToken="from-body", **request_headers)["azure"]["refresh_token"] == "from-body"
+def test_refresh_token_in_the_body_is_ignored(request_headers):
+    assert _sync_body(refreshToken="from-body", **request_headers)["azure"]["refresh_token"] is None
 
 
 @pytest.mark.parametrize(
