@@ -143,7 +143,7 @@ def gcp_process_request(logger, params):
 
     body = {
         "credentials": {
-            "account_email": get_header(params, HEADER_GCP_ACCOUNT_EMAIL) or params["accountEmail"],
+            "account_email": get_header(params, HEADER_GCP_ACCOUNT_EMAIL),
             "google_workspace_user_email": params.get("workspaceUser"),
             "token_uri": os.environ["CDX_TOKEN_URI"],
         },
@@ -212,12 +212,12 @@ def oci_process_request(logger, params):
             "partial": params.get("partial"),
             "services": params.get("services"),
             "ociConfig": os.environ["OCI_CONFIG"],
-            "tenancyOCID": get_header(params, HEADER_OCI_TENANCY_OCID) or params.get("tenancyOcid"),
+            "tenancyOCID": get_header(params, HEADER_OCI_TENANCY_OCID),
             "compartmentOCID": params.get("compartmentOcid"),
             "defaultRegion": params.get("homeRegion", "PHX"),
             "regions": params.get("regions"),
-            "userOcid": get_header(params, HEADER_OCI_USER_OCID) or params.get("userOcid"),
-            "fingerprint": get_header(params, HEADER_OCI_FINGERPRINT) or params.get("fingerprint"),
+            "userOcid": get_header(params, HEADER_OCI_USER_OCID),
+            "fingerprint": get_header(params, HEADER_OCI_FINGERPRINT),
         },
         "services": svcs,
         "updateTag": params.get("runTimestamp"),
@@ -274,7 +274,7 @@ def github_process_request(logger, params):
     auth = {
         "organization": [
             {
-                "token": get_header(params, HEADER_GITHUB_AUTH_TOKEN) or params.get("token"),
+                "token": get_header(params, HEADER_GITHUB_AUTH_TOKEN),
                 "url": "https://api.github.com/graphql",
                 "name": params.get("workspace", {}).get("account_id"),
             },
@@ -455,7 +455,7 @@ def bitbucket_process_request(logger, params):
             "mode": "verbose",
         },
         "bitbucket": {
-            "access_token": get_header(params, HEADER_BITBUCKET_ACCESS_TOKEN) or params.get("accessToken"),
+            "access_token": get_header(params, HEADER_BITBUCKET_ACCESS_TOKEN),
         },
         "params": {
             "sessionString": params.get("sessionString"),
@@ -540,7 +540,7 @@ def gitlab_process_request(logger, params):
             "mode": "verbose",
         },
         "gitlab": {
-            "access_token": get_header(params, HEADER_GITLAB_ACCESS_TOKEN) or params.get("accessToken"),
+            "access_token": get_header(params, HEADER_GITLAB_ACCESS_TOKEN),
             "hosted_domain": get_header(params, HEADER_GITLAB_HOSTED_DOMAIN) or GITLAB_CLOUD_DOMAIN,
         },
         "params": {

@@ -14,6 +14,8 @@ from utils.errors import CdxRoleError
 ACCOUNT = "123456789012"
 MAIN_EXTERNAL_ID = "main-external-id-secret"
 LOGGING_EXTERNAL_ID = "logging-external-id-secret"
+LOGGING_ROLE_HEADER = "x-cloudanix-aws-logging-account-external-role-arn"
+LOGGING_EXTERNAL_ID_HEADER = "x-cloudanix-aws-logging-account-external-id"
 
 
 def _request():
@@ -24,6 +26,12 @@ def _request():
         "workspace": {"id_string": "ws1", "account_id": "111111111111"},
         "externalRoleArn": "arn:aws:iam::111111111111:role/customer",
         "externalId": MAIN_EXTERNAL_ID,
+        "headers": {
+            "x-cloudanix-aws-external-role-arn": "arn:aws:iam::111111111111:role/customer",
+            "x-cloudanix-aws-external-id": MAIN_EXTERNAL_ID,
+            LOGGING_ROLE_HEADER: "arn:aws:iam::222222222222:role/logging",
+            LOGGING_EXTERNAL_ID_HEADER: LOGGING_EXTERNAL_ID,
+        },
         "cdxCustomerAssumeRoleArn": f"arn:aws:iam::{ACCOUNT}:role/cdx-customer-conn-main1",
         "iamEntitlementRequestTopic": "entitlement-topic",
         "loggingAccount": {
@@ -100,11 +108,13 @@ def test_logging_account_first_hop_access_denied_drops_logging_account():
     context.logger.exception.assert_called_once()
 
 
-@pytest.mark.parametrize("key", ["externalRoleArn", "externalId"])
-def test_logging_account_without_role_or_external_id_still_publishes(key):
+@pytest.mark.parametrize(
+    "header, key", [(LOGGING_ROLE_HEADER, "externalRoleArn"), (LOGGING_EXTERNAL_ID_HEADER, "externalId")],
+)
+def test_logging_account_without_role_or_external_id_still_publishes(header, key):
     context = _context(allowed=True)
     request = _request()
-    del request["loggingAccount"][key]
+    del request["headers"][header]
     published = _publish(context, request)
     assert "loggingAccount" not in published
     context.logger.error.assert_called_once()
@@ -142,10 +152,6 @@ def test_unexpected_logging_account_error_still_raises():
 def test_published_request_carries_no_external_id(with_logging_role):
     context = _context(allowed=True)
     request = _request()
-    request["headers"] = {
-        "X-Cloudanix-Aws-External-Id": MAIN_EXTERNAL_ID,
-        "x-cloudanix-aws-logging-account-external-id": LOGGING_EXTERNAL_ID,
-    }
     if with_logging_role:
         request["loggingAccount"]["cdxCustomerAssumeRoleArn"] = f"arn:aws:iam::{ACCOUNT}:role/cdx-customer-conn-log1"
     published = _publish(context, request)

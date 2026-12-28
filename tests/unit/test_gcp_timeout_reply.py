@@ -31,7 +31,7 @@ def _params(**extra):
         "templateType": "GCPINVENTORYVIEWS",
         "eventId": "evt-1",
         "sessionString": "sess-1",
-        "accountEmail": "sa@example.com",
+        "headers": {"x-cloudanix-gcp-account-email": "sa@example.com"},
         "workspace": {"account_id": "p1", "id_string": "ws", "data_center": "US"},
         "services": [{"name": "compute"}],
         "partial": True,

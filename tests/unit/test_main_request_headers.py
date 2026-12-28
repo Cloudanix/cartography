@@ -66,9 +66,9 @@ def test_header_wins_over_body(handler, runner, field, header, read):
 
 
 @pytest.mark.parametrize("handler, runner, field, header, read", CREDENTIALS)
-def test_absent_or_blank_header_falls_back_to_body(handler, runner, field, header, read):
+def test_a_credential_in_the_body_is_ignored(handler, runner, field, header, read):
     for headers in (None, {}, {header: ""}, {"Other": "o"}):
-        assert read(_sync_body(handler, runner, headers=headers, **{field: "from-body"})) == "from-body"
+        assert read(_sync_body(handler, runner, headers=headers, **{field: "from-body"})) is None
 
 
 @pytest.mark.parametrize(

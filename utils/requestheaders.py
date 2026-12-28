@@ -21,7 +21,9 @@ HEADER_OCI_FINGERPRINT = "x-cloudanix-oci-fingerprint"
 
 
 def get_header(request, name):
-    """Value of a header of the request, or None when it is absent or blank, so callers can fall back to the body.
+    """Value of a header of the request, or None when it is absent or blank.
+
+    A credential is read from its header only, never from the request body.
 
     :param name: the lower-case header name. The message may carry any case: it depends on what received the request.
     """

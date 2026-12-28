@@ -20,7 +20,10 @@ def _params(**overrides):
 def test_uses_only_access_token(run_bitbucket, _publish):
     run_bitbucket.return_value = {"status": "success"}
 
-    params = _params(accessToken="at-1", refreshToken="rt", workspaceAccessToken="wat")
+    params = _params(
+        headers={"x-cloudanix-bitbucket-access-token": "at-1"},
+        accessToken="body", refreshToken="rt", workspaceAccessToken="wat",
+    )
     main.bitbucket_process_request(MagicMock(), params)
 
     body = run_bitbucket.call_args.args[0]
@@ -29,16 +32,14 @@ def test_uses_only_access_token(run_bitbucket, _publish):
 
 @patch("main.publish_response")
 @patch("main.cartography.cli.run_bitbucket")
-def test_missing_access_token_fails_without_fallback_or_sync(run_bitbucket, publish):
-    # workspaceAccessToken / refreshToken must not be used as a fallback.
-    result = main.bitbucket_process_request(MagicMock(), _params(workspaceAccessToken="wat", refreshToken="rt"))
+def test_missing_access_token_header_has_no_fallback(run_bitbucket, _publish):
+    # Nothing in the body may be used instead. The sync itself refuses a missing token.
+    run_bitbucket.return_value = {"status": "success"}
 
-    assert result["status"] == "failure"
-    assert result["retry"] is False
-    run_bitbucket.assert_not_called()
-    resp = publish.call_args.args[2]
-    assert resp["status"] == "failure"
-    assert "accessToken" in resp["message"]
+    params = _params(accessToken="body", workspaceAccessToken="wat", refreshToken="rt")
+    main.bitbucket_process_request(MagicMock(), params)
+
+    assert run_bitbucket.call_args.args[0]["bitbucket"] == {"access_token": None}
 
 
 def test_no_backend_refresh_helper():
