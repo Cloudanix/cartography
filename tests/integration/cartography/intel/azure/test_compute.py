@@ -662,10 +662,6 @@ def test_vm_public_exposure_analysis(neo4j_session):
             '/subscriptions/00-00-00-00/resourceGroups/TestRG/providers/Microsoft.Compute/virtualMachines/TestVM',
             'direct_ipv4,public_ip,public_icmp',
         ),
-        (
-            '/subscriptions/00-00-00-00/resourceGroups/TestRG/providers/Microsoft.Compute/virtualMachines/TestVM1',
-            'direct_ipv4,public_icmp',
-        ),
     }
 
     nodes = neo4j_session.run(

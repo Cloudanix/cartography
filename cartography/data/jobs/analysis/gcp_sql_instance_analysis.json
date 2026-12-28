@@ -15,7 +15,7 @@
 			"iterative": false
 		},
 		{
-			"query": "MATCH (:GCPPublicIpAddress)<-[:MEMBER_OF_PUBLIC_IP_ADDRESS]-(:GCPFirewall)<-[:RESOURCE]-(:GCPVpc)<-[:VPC_NETWORK]-(i:GCPSQLInstance)<-[:RESOURCE]-(:GCPProject{id: $GCP_PROJECT_ID})<-[:OWNER]-(:GCPOrganization{id:$GCP_ORGANIZATION_ID})<-[:OWNER]-(:CloudanixWorkspace{id: $WORKSPACE_ID}) WITH i SET i.exposed_internet = true, (CASE WHEN NOT 'public_ip' IN coalesce(i.exposed_internet_type, []) THEN i END).exposed_internet_type = coalesce(i.exposed_internet_type, []) + 'public_ip'",
+			"query": "MATCH (i:GCPSQLInstance)<-[:RESOURCE]-(:GCPProject{id: $GCP_PROJECT_ID})<-[:OWNER]-(:GCPOrganization{id:$GCP_ORGANIZATION_ID})<-[:OWNER]-(:CloudanixWorkspace{id: $WORKSPACE_ID}) WHERE i.public_ip IS NOT NULL SET i.exposed_internet = true, (CASE WHEN NOT 'public_ip' IN coalesce(i.exposed_internet_type, []) THEN i END).exposed_internet_type = coalesce(i.exposed_internet_type, []) + 'public_ip'",
 			"iterative": false
 		},
 		{

@@ -291,3 +291,51 @@ def test_sql_instance_public_facing(neo4j_session):
         ),
     }
     assert actual_nodes == expected_nodes
+
+
+def test_sql_instance_public_ip_is_its_own(neo4j_session):
+    neo4j_session.run(
+        """
+        MERGE (:CloudanixWorkspace{id: 'sqlx-ws'})-[:OWNER]->(o:GCPOrganization{id: 'sqlx-org'})
+        MERGE (o)-[:OWNER]->(p:GCPProject{id: 'sqlx-proj'})
+        // A firewall on the same network that names a public range. It says nothing about the databases.
+        MERGE (p)-[:RESOURCE]->(vpc:GCPVpc{id: 'sqlx-vpc'})
+        MERGE (vpc)-[:RESOURCE]->(fw:GCPFirewall{id: 'sqlx-fw'})
+        MERGE (fw)-[:MEMBER_OF_PUBLIC_IP_ADDRESS]->(:GCPPublicIpAddress{id: 'sqlx-range'})
+        WITH p, vpc
+        UNWIND $instances AS row
+        MERGE (p)-[:RESOURCE]->(i:GCPSQLInstance{id: row.id})
+        SET i.public_ip = row.public_ip, i.authorized_networks = row.networks
+        MERGE (i)-[:VPC_NETWORK]->(vpc)
+        MERGE (i)-[:HAS_DATABASE]->(:GCPSQLDatabase{id: row.id + '/db'})
+        """,
+        instances=[
+            {'id': 'sqlx-private', 'public_ip': None, 'networks': []},
+            {'id': 'sqlx-public', 'public_ip': '34.1.1.1', 'networks': []},
+            {'id': 'sqlx-open', 'public_ip': '34.1.1.2', 'networks': ['0.0.0.0/0']},
+        ],
+    )
+    # Same shape in a project this run does not cover.
+    neo4j_session.run(
+        "MERGE (p:GCPProject{id: 'sqlx-other-proj'}) MERGE (i:GCPSQLInstance{id: 'sqlx-other'}) "
+        "SET i.public_ip = '34.1.1.3' MERGE (p)-[:RESOURCE]->(i)",
+    )
+
+    run_analysis_job(
+        'gcp_sql_instance_analysis.json', neo4j_session,
+        {
+            'UPDATE_TAG': TEST_UPDATE_TAG, 'WORKSPACE_ID': 'sqlx-ws', 'GCP_ORGANIZATION_ID': 'sqlx-org',
+            'GCP_PROJECT_ID': 'sqlx-proj',
+        },
+    )
+
+    rows = neo4j_session.run(
+        "MATCH (n) WHERE (n:GCPSQLInstance OR n:GCPSQLDatabase) AND n.id STARTS WITH 'sqlx-' "
+        "AND n.exposed_internet = true RETURN n.id AS id, n.exposed_internet_type AS types",
+    )
+    assert {r['id']: sorted(r['types']) for r in rows} == {
+        'sqlx-public': ['public_ip'],
+        'sqlx-public/db': ['public_ip'],
+        'sqlx-open': ['public_ip', 'unrestricted_access'],
+        'sqlx-open/db': ['public_ip', 'unrestricted_access'],
+    }
