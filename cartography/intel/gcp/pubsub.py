@@ -44,7 +44,7 @@ def get_pubsub_subscriptions(pubsub: Resource, project_id: str, regions: list, c
 
 @timeit
 def transform_subscriptions(subscriptions: List[Dict], project_id: str) -> List[Dict]:
-    subscriptions = []
+    transformed: List[Dict] = []
     for subscription in subscriptions:
         subscription['project_id'] = project_id
         subscription['region'] = 'global'
@@ -53,9 +53,9 @@ def transform_subscriptions(subscriptions: List[Dict], project_id: str) -> List[
             project_id=project_id,
             subscription_id=subscription['subscription_name'], resource_name='cloud_pubsub_subscription',
         )
-        subscriptions.append(subscription)
+        transformed.append(subscription)
 
-    return subscriptions
+    return transformed
 
 
 @timeit
@@ -142,15 +142,15 @@ def get_pubsub_topics(pubsub: Resource, project_id: str, regions: list, common_j
 
 @timeit
 def transform_topics(topics: List[Dict], project_id: str) -> List[Dict]:
-    topics = []
+    transformed: List[Dict] = []
     for topic in topics:
         topic['project_id'] = project_id
         topic['region'] = 'global'
         topic['topic_name'] = topic['id'].split('/')[-1]
         topic['consolelink'] = gcp_console_link.get_console_link(project_id=project_id, topic_id=topic['topic_name'], resource_name='cloud_pubsub_topic')
-        topics.append(topic)
+        transformed.append(topic)
 
-    return topics
+    return transformed
 
 
 @timeit

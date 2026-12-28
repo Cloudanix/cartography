@@ -117,13 +117,13 @@ def get_cloudrun_configurations(cloudrun: Resource, project_id: str, common_job_
 
 @timeit
 def transform_configurations(configurations: List[Dict], project_id: str) -> List[Dict]:
-    configurations = []
+    transformed: List[Dict] = []
     for item in configurations:
         item['consolelink'] = gcp_console_link.get_console_link(project_id=project_id, resource_name='cloudrun_home')
         item['id'] = f"projects/{project_id}/configurations/{item.get('metadata').get('name')}"
-        configurations.append(item)
+        transformed.append(item)
 
-    return configurations
+    return transformed
 
 
 @timeit
@@ -164,13 +164,13 @@ def get_cloudrun_domainmappings(cloudrun: Resource, project_id: str, common_job_
 
 @timeit
 def transform_mappings(mappings: List[Dict], project_id: str) -> List[Dict]:
-    mappings = []
+    transformed: List[Dict] = []
     for item in mappings:
         item['consolelink'] = gcp_console_link.get_console_link(project_id=project_id, resource_name='cloudrun_domain')
         item['id'] = f"projects/{project_id}/domainmappings/{item.get('metadata').get('name')}"
-        mappings.append(item)
+        transformed.append(item)
 
-    return mappings
+    return transformed
 
 
 @timeit
@@ -211,7 +211,7 @@ def get_cloudrun_revisions(cloudrun: Resource, project_id: str, common_job_param
 
 @timeit
 def transform_revisions(revisions: List[Dict], project_id: str) -> List[Dict]:
-    revisions = []
+    transformed: List[Dict] = []
     for item in revisions:
         item['region'] = item.get('metadata').get('labels').get('cloud.googleapis.com/location')
         item['service_name'] = item.get('metadata').get('labels').get('serving.knative.dev/route')
@@ -220,8 +220,8 @@ def transform_revisions(revisions: List[Dict], project_id: str) -> List[Dict]:
             cloud_run_service_name=item['service_name'], region=item['region'], resource_name='cloud_run_revision',
         )
         item['id'] = f"projects/{project_id}/revisions/{item.get('metadata').get('name')}"
-        revisions.append(item)
-    return revisions
+        transformed.append(item)
+    return transformed
 
 
 @timeit

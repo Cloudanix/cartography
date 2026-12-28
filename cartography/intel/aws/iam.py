@@ -247,6 +247,19 @@ def get_role_tags(boto3_session: boto3.session.Session) -> List[Dict]:
     return role_tag_data
 
 
+def _root_user(account_id: str, partition: str) -> Dict:
+    """Synthetic IAM user for the account root, which ListUsers does not return."""
+    return {
+        "Arn": f"arn:{partition}:iam::{account_id}:root",
+        "UserId": f"{account_id}-root",
+        "UserName": "root",
+        "Path": "/",
+        "CreateDate": datetime.now(timezone.utc),
+        "consoleLoginEnabled": True,
+        "MFAEnabled": False,
+    }
+
+
 @timeit
 def get_user_list_data(boto3_session: boto3.session.Session) -> Dict:
     client = boto3_session.client("iam")
@@ -1589,6 +1602,12 @@ def sync_users(
 
     logger.info(f"Human users: {len(human_users)}, Service accounts: {len(service_accounts)}")
 
+    # ListUsers never returns the account root. The audit scanner reports it as
+    # arn:aws:iam::<account>:root, so inventory must list the same key or the next
+    # inventory run inactivates the scanner's root-user asset.
+    partition = get_partition_from_params(common_job_parameters)
+    human_users.append(_root_user(current_aws_account_id, partition))
+
     load_users(neo4j_session, human_users, current_aws_account_id, aws_update_tag)
     load_service_accounts(neo4j_session, service_accounts, current_aws_account_id, aws_update_tag)
 
@@ -1815,6 +1834,9 @@ def sync_user_access_keys(
     usernames = [r["name"] for r in result]
     partition = get_partition_from_params(common_job_parameters)
     for name in usernames:
+        # Root is not an IAM user; ListAccessKeys(UserName="root") is not a valid call.
+        if name == "root":
+            continue
         access_keys = get_account_access_key_data(boto3_session, name)
         if access_keys:
             consolelink = aws_console_link.get_console_link(

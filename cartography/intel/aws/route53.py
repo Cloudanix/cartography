@@ -51,7 +51,8 @@ def transform_domains(
     try:
         client = boto3_session.client('route53domains', region_name=region, config=get_botocore_config())
         for domain in dms:
-            domain['arn'] = domain['DomainName']
+            # Inventory uniqueId is this arn. The scanner keys domains as arn:aws:route53:::domains/<name>.
+            domain['arn'] = f"arn:{partition}:route53:::domains/{domain['DomainName']}"
             console_arn = f"arn:{partition}:route53:{region}:{account_id}:domains/{domain['DomainName']}"
             domain['consolelink'] = aws_console_link.get_console_link(arn=console_arn)
             domain['region'] = region
@@ -72,9 +73,9 @@ def _load_domains_tx(tx: neo4j.Transaction, domains: List[Dict], current_aws_acc
     query: str = """
     UNWIND $Records as record
     MERGE (domain:AWSRoute53Domain{id: record.DomainName})
-    ON CREATE SET domain.firstseen = timestamp(),
-        domain.arn = record.DomainName
-    SET domain.lastupdated = $aws_update_tag,
+    ON CREATE SET domain.firstseen = timestamp()
+    SET domain.arn = record.arn,
+        domain.lastupdated = $aws_update_tag,
         domain.name = record.DomainName,
         domain.region = record.region,
         domain.auto_renew = record.AutoRenew,
