@@ -14,7 +14,6 @@ from cartography.client.core.tx import load_graph_data
 from cartography.client.core.tx import run_write_query
 from cartography.intel.aws.util.arns import DEFAULT_PARTITION
 from cartography.intel.aws.util.arns import get_partition_from_params
-from cartography.util import aws_handle_regions
 from cartography.util import run_cleanup_job
 from cartography.util import timeit
 
@@ -23,12 +22,13 @@ aws_console_link = AWSLinker()
 
 
 @timeit
-@aws_handle_regions
 def get_ec2_vpcs(boto3_session: boto3.session.Session, region: str) -> List[Dict]:
     client = boto3_session.client('ec2', region_name=region, config=get_botocore_config())
     vpcs = []
     try:
-        vpcs = client.describe_vpcs().get('Vpcs', [])
+        paginator = client.get_paginator('describe_vpcs')
+        for page in paginator.paginate():
+            vpcs.extend(page.get('Vpcs', []))
         for vpc in vpcs:
             is_default = vpc.get('IsDefault', False)
             if is_default:
@@ -38,14 +38,12 @@ def get_ec2_vpcs(boto3_session: boto3.session.Session, region: str) -> List[Dict
 
             vpc['region'] = region
 
-    except ClientError as e:
-        if e.response['Error']['Code'] == 'AccessDeniedException' or e.response['Error']['Code'] == 'UnauthorizedOperation':
-            logger.warning(
-                'ec2:describe_vpcs failed with AccessDeniedException; continuing sync.',
-                exc_info=True,
-            )
-        else:
-            raise
+    except ClientError:
+        logger.warning(
+            'ec2:describe_vpcs failed; skipping cleanup so live VPCs stay in the graph.',
+            exc_info=True,
+        )
+        raise
 
     return vpcs
 
@@ -236,9 +234,13 @@ def sync_vpc(
     logger.info("Syncing EC2 VPC for account '%s', at %s.", current_aws_account_id, tic)
 
     data = []
+    list_failed = False
     for region in regions:
         logger.info("Syncing EC2 VPC for region '%s' in account '%s'.", region, current_aws_account_id)
-        data.extend(get_ec2_vpcs(boto3_session, region))
+        try:
+            data.extend(get_ec2_vpcs(boto3_session, region))
+        except ClientError:
+            list_failed = True
 
     logger.info(f"Total VPCs: {len(data)}")
 
@@ -246,6 +248,12 @@ def sync_vpc(
         neo4j_session, data, current_aws_account_id, update_tag,
         partition=get_partition_from_params(common_job_parameters),
     )
+    if list_failed:
+        logger.error(
+            "Skipping EC2 VPC cleanup for account '%s' because a VPC list failed.",
+            current_aws_account_id,
+        )
+        return
     cleanup_ec2_vpcs(neo4j_session, common_job_parameters)
 
     toc = time.perf_counter()

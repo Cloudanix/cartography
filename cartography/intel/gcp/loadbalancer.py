@@ -403,7 +403,7 @@ def get_global_url_maps(compute: Resource, project_id: str, common_job_parameter
                     "Could not retrieve global url maps on project %s due to permissions issues. Code: %s, Message: %s"
                 ), project_id, err['code'], err['message'],
             )
-            return []
+            raise
         else:
             raise
 
@@ -452,7 +452,7 @@ def get_regional_url_maps(compute: Resource, project_id: str, region: str, commo
                     "Could not retrieve regional url maps on project %s due to permissions issues. Code: %s, Message: %s"
                 ), project_id, err['code'], err['message'],
             )
-            return []
+            raise
         else:
             raise
 
@@ -526,28 +526,42 @@ def cleanup_url_maps(neo4j_session: neo4j.Session, common_job_parameters) -> Non
 def sync_global_url_maps(
     neo4j_session: neo4j.Session, compute: Resource, project_id: str,
     gcp_update_tag: int, common_job_parameters: Dict,
-) -> None:
+) -> bool:
 
-    maps = get_global_url_maps(compute, project_id, common_job_parameters)
+    try:
+        maps = get_global_url_maps(compute, project_id, common_job_parameters)
+    except HttpError:
+        logger.error(
+            "Skipping URL map cleanup for project '%s' because the global URL map list failed.",
+            project_id,
+        )
+        return False
     global_maps = transform_global_url_maps(maps, project_id)
     load_url_maps(neo4j_session, global_maps, project_id, gcp_update_tag)
-    cleanup_url_maps(neo4j_session, common_job_parameters)
     label.sync_labels(neo4j_session, global_maps, gcp_update_tag, common_job_parameters, 'url_map', 'GCPUrlMap')
+    return True
 
 
 @timeit
 def sync_regional_url_maps(
     neo4j_session: neo4j.Session, compute: Resource, project_id: str, regions: List,
     gcp_update_tag: int, common_job_parameters: Dict,
-) -> None:
+) -> bool:
 
     if regions:
         for region in regions:
-            maps = get_regional_url_maps(compute, project_id, region, common_job_parameters)
+            try:
+                maps = get_regional_url_maps(compute, project_id, region, common_job_parameters)
+            except HttpError:
+                logger.error(
+                    "Skipping URL map cleanup for project '%s' because a regional URL map list failed.",
+                    project_id,
+                )
+                return False
             regional_maps = transform_regional_url_maps(maps, region, project_id)
             load_url_maps(neo4j_session, regional_maps, project_id, gcp_update_tag)
-            cleanup_url_maps(neo4j_session, common_job_parameters)
             label.sync_labels(neo4j_session, regional_maps, gcp_update_tag, common_job_parameters, 'url_map', 'GCPUrlMap')
+    return True
 
 
 @timeit
@@ -1004,8 +1018,14 @@ def sync(
     sync_regional_health_checks(neo4j_session, compute, project_id, regions, gcp_update_tag, common_job_parameters)
     sync_global_instance_groups(neo4j_session, compute, project_id, gcp_update_tag, common_job_parameters)
     sync_regional_instance_groups(neo4j_session, compute, project_id, regions, gcp_update_tag, common_job_parameters)
-    sync_global_url_maps(neo4j_session, compute, project_id, gcp_update_tag, common_job_parameters)
-    sync_regional_url_maps(neo4j_session, compute, project_id, regions, gcp_update_tag, common_job_parameters)
+    global_url_maps_ok = sync_global_url_maps(
+        neo4j_session, compute, project_id, gcp_update_tag, common_job_parameters,
+    )
+    regional_url_maps_ok = sync_regional_url_maps(
+        neo4j_session, compute, project_id, regions, gcp_update_tag, common_job_parameters,
+    )
+    if global_url_maps_ok and regional_url_maps_ok:
+        cleanup_url_maps(neo4j_session, common_job_parameters)
     sync_ssl_policies(neo4j_session, compute, project_id, gcp_update_tag, common_job_parameters)
     sync_network_endpoint_groups(neo4j_session, compute, project_id, regions, gcp_update_tag, common_job_parameters)
 

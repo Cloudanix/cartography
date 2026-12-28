@@ -16,8 +16,8 @@ from cartography.util import timeit
 logger = logging.getLogger(__name__)
 gcp_console_link = GCPLinker()
 
-# Dataflow jobs.aggregated filter enum — ACTIVE = non-terminal/running jobs.
-DATAFLOW_ACTIVE_FILTER = 'ACTIVE'
+# Dataflow jobs.aggregated filter enum. ALL matches the audit scanner, which lists every job.
+DATAFLOW_JOB_FILTER = 'ALL'
 
 
 @timeit
@@ -26,7 +26,7 @@ def get_dataflow_jobs(dataflow: Resource, project_id: str, regions: list, common
     try:
         req = dataflow.projects().jobs().aggregated(
             projectId=project_id,
-            filter=DATAFLOW_ACTIVE_FILTER,
+            filter=DATAFLOW_JOB_FILTER,
         )
         while req is not None:
             res = req.execute()
@@ -42,7 +42,7 @@ def get_dataflow_jobs(dataflow: Resource, project_id: str, regions: list, common
                     "Could not retrieve dataflow jobs on project %s due to permissions issues. Code: %s, Message: %s"
                 ), project_id, err['code'], err['message'],
             )
-            return []
+            raise
         else:
             raise
 
@@ -188,7 +188,14 @@ def sync(
     tic = time.perf_counter()
     logger.info("Syncing Dataflow for project '%s', at %s.", project_id, tic)
 
-    jobs = get_dataflow_jobs(dataflow, project_id, regions, common_job_parameters)
+    try:
+        jobs = get_dataflow_jobs(dataflow, project_id, regions, common_job_parameters)
+    except HttpError:
+        logger.error(
+            "Skipping Dataflow cleanup for project '%s' because the job list failed.",
+            project_id,
+        )
+        return
     transformed_jobs = transform_jobs(jobs, project_id)
     load_dataflow_jobs(neo4j_session, transformed_jobs, project_id, gcp_update_tag, common_job_parameters)
 

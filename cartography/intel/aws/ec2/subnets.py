@@ -12,7 +12,6 @@ from .util import get_botocore_config
 from cartography.client.core.tx import load_graph_data
 from cartography.graph.job import GraphJob
 from cartography.models.aws.ec2.subnet_instance import EC2SubnetInstanceSchema
-from cartography.util import aws_handle_regions
 from cartography.util import run_cleanup_job
 from cartography.util import timeit
 # from cartography.intel.aws.util.common import get_default_vpc
@@ -40,7 +39,6 @@ def get_default_vpc(ec2_client):
 
 
 @timeit
-@aws_handle_regions
 def get_subnet_data(boto3_session: boto3.session.Session, region: str) -> List[Dict]:
     client = boto3_session.client('ec2', region_name=region, config=get_botocore_config())
     subnets = []
@@ -62,14 +60,12 @@ def get_subnet_data(boto3_session: boto3.session.Session, region: str) -> List[D
             subnet['region'] = region
             subnet['consolelink'] = aws_console_link.get_console_link(arn=subnet['SubnetArn'])
 
-    except ClientError as e:
-        if e.response['Error']['Code'] == 'AccessDeniedException' or e.response['Error']['Code'] == 'UnauthorizedOperation':
-            logger.warning(
-                'ec2:describe_subnets failed with AccessDeniedException; continuing sync.',
-                exc_info=True,
-            )
-        else:
-            raise
+    except ClientError:
+        logger.warning(
+            'ec2:describe_subnets failed; skipping cleanup so live subnets stay in the graph.',
+            exc_info=True,
+        )
+        raise
 
     return subnets
 
@@ -169,13 +165,23 @@ def sync_subnets(
     logger.info("Syncing EC2 subnets for account '%s', at %s.", current_aws_account_id, tic)
 
     data = []
+    list_failed = False
     for region in regions:
         logger.info("Syncing EC2 subnets for region '%s' in account '%s'.", region, current_aws_account_id)
-        data.extend(get_subnet_data(boto3_session, region))
+        try:
+            data.extend(get_subnet_data(boto3_session, region))
+        except ClientError:
+            list_failed = True
 
     logger.info(f"Total Subnets: {len(data)}")
 
     load_subnets(neo4j_session, data, current_aws_account_id, update_tag, common_job_parameters['WORKSPACE_ID'])
+    if list_failed:
+        logger.error(
+            "Skipping EC2 subnet cleanup for account '%s' because a subnet list failed.",
+            current_aws_account_id,
+        )
+        return
     cleanup_subnets(neo4j_session, common_job_parameters)
 
     toc = time.perf_counter()

@@ -1,7 +1,7 @@
 from cartography.intel.aws.kms import filter_live_kms_keys
 
 
-def test_filter_live_kms_keys_skips_pending_deletion():
+def test_filter_live_kms_keys_keeps_pending_deletion():
     keys = [
         {'KeyId': 'k-enabled', 'KeyState': 'Enabled'},
         {'KeyId': 'k-disabled', 'KeyState': 'Disabled'},
@@ -9,7 +9,7 @@ def test_filter_live_kms_keys_skips_pending_deletion():
         {'KeyId': 'k-missing'},
     ]
     filtered = filter_live_kms_keys(keys)
-    assert [k['KeyId'] for k in filtered] == ['k-enabled', 'k-disabled', 'k-missing']
+    assert [k['KeyId'] for k in filtered] == ['k-enabled', 'k-disabled', 'k-pending', 'k-missing']
 
 
 def test_filter_live_kms_keys_empty():

@@ -191,7 +191,6 @@ def cleanup_event_rules(neo4j_session: neo4j.Session, common_job_parameters: Dic
 
 
 @timeit
-@aws_handle_regions
 def get_log_groups(boto3_session: boto3.session.Session, region):
     log_groups = []
     try:
@@ -205,9 +204,10 @@ def get_log_groups(boto3_session: boto3.session.Session, region):
     except ClientError as e:
         if e.response["Error"]["Code"] in ["NotFoundException"]:
             logger.debug(f"Failed to call CloudWatch Logs describe_log_groups: {region} - {e}")
+            return log_groups
 
-        else:
-            log_aws_error(logger, f"Failed to call CloudWatch Logs describe_log_groups: {region} - {e}", e)
+        log_aws_error(logger, f"Failed to call CloudWatch Logs describe_log_groups: {region} - {e}", e)
+        raise
 
     return log_groups
 
@@ -599,6 +599,7 @@ def sync(
     flowlogs = []
     event_buses = []
     log_groups = []
+    log_groups_list_failed = False
     # metrics = []
     rules = []
     partition = get_partition_from_params(common_job_parameters)
@@ -611,7 +612,11 @@ def sync(
         flowlogs.extend(transform_flow_logs(flgs, current_aws_account_id, region, partition=partition))
         ebs = get_event_buses(boto3_session, region)
         event_buses.extend(transform_event_buses(ebs, region))
-        log_g = get_log_groups(boto3_session, region)
+        try:
+            log_g = get_log_groups(boto3_session, region)
+        except ClientError:
+            log_groups_list_failed = True
+            log_g = []
         log_groups.extend(transform_log_groups(boto3_session, log_g, region))
         # mets = get_metrics(boto3_session, region)
         # metrics.extend(transform_metrics(mets, current_aws_account_id, region))
@@ -642,7 +647,13 @@ def sync(
 
     load_log_groups(neo4j_session, log_groups, current_aws_account_id, update_tag)
 
-    cleanup_log_groups(neo4j_session, common_job_parameters)
+    if log_groups_list_failed:
+        logger.error(
+            "Skipping CloudWatch log group cleanup for account '%s' because a log group list failed.",
+            current_aws_account_id,
+        )
+    else:
+        cleanup_log_groups(neo4j_session, common_job_parameters)
 
     # load_metrics(neo4j_session, metrics, current_aws_account_id, update_tag)
 

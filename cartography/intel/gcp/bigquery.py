@@ -54,7 +54,7 @@ def get_bigquery_dataset(bigquery: Resource, project_id: str, common_job_paramet
                     "Could not retrieve Bigquery datasets on project %s due to permissions issues. Code: %s, Message: %s"
                 ), project_id, err['code'], err['message'],
             )
-            return []
+            raise
         else:
             raise
 
@@ -197,7 +197,7 @@ def get_bigquery_tables(bigquery: Resource, dataset: Dict, project_id: str, comm
                     "Could not retrieve Bigquery tables on project %s due to permissions issues. Code: %s, Message: %s"
                 ), project_id, err['code'], err['message'],
             )
-            return []
+            raise
         else:
             raise
 
@@ -375,7 +375,14 @@ def sync(
     logger.info("Syncing Bigquery for project '%s', at %s.", project_id, tic)
 
     # BIGQUERY DATASETS
-    datasets = get_bigquery_dataset(bigquery, project_id, common_job_parameters)
+    try:
+        datasets = get_bigquery_dataset(bigquery, project_id, common_job_parameters)
+    except HttpError:
+        logger.error(
+            "Skipping BigQuery cleanup for project '%s' because the dataset list failed.",
+            project_id,
+        )
+        return
     bigquery_datasets = transform_bigquery_dataset(bigquery, datasets, project_id)
     # Access entries were read with the dataset, so iam_policy_status lands with it; the access cleanup keeps an
     # unresolved dataset's last-read entries.
@@ -391,7 +398,14 @@ def sync(
         # GCPAcl ids already carry the project (projects/{p}/bigquery/{d}/role/...): built from the short id, unchanged.
         accesses_list = transform_dataset_accesses(dataset['accesses'] or [], dataset['name'], project_id)
         attach_dataset_to_accesses(neo4j_session, dataset['id'], accesses_list, gcp_update_tag, project_id)
-        tables = get_bigquery_tables(bigquery, dataset, project_id, common_job_parameters)
+        try:
+            tables = get_bigquery_tables(bigquery, dataset, project_id, common_job_parameters)
+        except HttpError:
+            logger.error(
+                "Skipping BigQuery cleanup for project '%s' because a table list failed.",
+                project_id,
+            )
+            return
         bigquery_tables = transform_bigquery_tables(dataset, tables, project_id)
         load_bigquery_tables(neo4j_session, bigquery_tables, project_id, gcp_update_tag)
         label.sync_labels(neo4j_session, bigquery_tables, gcp_update_tag, common_job_parameters, 'bigquerytable', 'GCPBigqueryTable')
