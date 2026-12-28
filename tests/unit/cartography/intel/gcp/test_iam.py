@@ -29,6 +29,27 @@ def test_load_bindings_deleted_members_have_consolelink(mock_run_write_query):
     assert all(link for link in consolelinks)
 
 
+def test_organization_custom_roles_are_listed_for_folder_nested_projects():
+    iam_client = MagicMock()
+    iam_client.organizations.return_value.roles.return_value.list.return_value.execute.return_value = {
+        'roles': [{'name': 'organizations/1/roles/custom'}],
+    }
+    iam_client.organizations.return_value.roles.return_value.list_next.return_value = None
+
+    roles = iam.get_organization_custom_roles(iam_client, 'organizations/1')
+
+    iam_client.organizations.return_value.roles.return_value.list.assert_called_once_with(
+        parent='organizations/1', view='FULL',
+    )
+    assert roles == [{'name': 'organizations/1/roles/custom'}]
+
+
+def test_folder_role_id_is_kept():
+    assert iam.get_role_id('folders/9/roles/custom', 'p1', {'GCP_ORGANIZATION_ID': 'organizations/1'}) == (
+        'folders/9/roles/custom'
+    )
+
+
 def test_gcp_service_account_managed_type():
     # Google default service accounts and service agents are provider-managed.
     assert iam._gcp_service_account_managed_type("project@appspot.gserviceaccount.com") == "predefined"

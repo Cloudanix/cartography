@@ -195,6 +195,7 @@ TAG_RESOURCE_TYPE_MAPPINGS: Dict = {
     'sagemaker:model': {'label': 'AWSSagemakerModel', 'property': 'arn'},
     'sagemaker:notebook-instance': {'label': 'AWSSagemakerNotebookInstance', 'property': 'arn'},
     'sagemaker:training-job': {'label': 'AWSSagemakerTrainingJob', 'property': 'arn'},
+    'sagemaker:processing-job': {'label': 'AWSSagemakerProcessingJob', 'property': 'arn'},
     'securityhub:hub': {'label': 'SecurityHub', 'property': 'id'},
     'ses:identity': {'label': 'AWSSESIdentity', 'property': 'id'},
     'sns': {'label': 'AWSSNSTopic', 'property': 'id'},

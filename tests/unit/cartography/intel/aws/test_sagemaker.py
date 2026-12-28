@@ -92,6 +92,37 @@ def test_get_training_jobs_list_asks_for_running_jobs_and_the_recent_window_only
     assert [j['TrainingJobName'] for j in jobs] == ['running-for-months', 'running-today', 'completed-yesterday']
 
 
+def _processing_job(name):
+    return {
+        'ProcessingJobName': name,
+        'ProcessingJobArn': f'arn:aws:sagemaker:us-east-1:111111111111:processing-job/{name}',
+    }
+
+
+def test_get_processing_jobs_list_asks_for_running_jobs_and_the_recent_window_only():
+    def paginate(**params):
+        if params.get('StatusEquals') == 'InProgress':
+            return [{'ProcessingJobSummaries': [_processing_job('running-for-months'), _processing_job('running-today')]}]
+        if params.get('StatusEquals') == 'Stopping':
+            return [{'ProcessingJobSummaries': []}]
+        return [{'ProcessingJobSummaries': [_processing_job('running-today'), _processing_job('completed-yesterday')]}]
+
+    session, client = _session(paginate)
+    before = datetime.now(timezone.utc)
+
+    jobs = sagemaker.get_processing_jobs_list(session, ACCOUNT_ID, 'us-east-1')
+
+    client.get_paginator.assert_called_with('list_processing_jobs')
+    calls = [c.kwargs for c in client.get_paginator.return_value.paginate.call_args_list]
+    newest_first = {'SortBy': 'CreationTime', 'SortOrder': 'Descending', 'PaginationConfig': {'PageSize': 100}}
+    assert calls[:2] == [{'StatusEquals': 'InProgress', **newest_first}, {'StatusEquals': 'Stopping', **newest_first}]
+    window = calls[2].pop('CreationTimeAfter')
+    assert calls[2] == newest_first
+    expected_start = before - timedelta(days=sagemaker.PROCESSING_JOB_WINDOW_DAYS)
+    assert abs((window - expected_start).total_seconds()) < 60
+    assert [j['ProcessingJobName'] for j in jobs] == ['running-for-months', 'running-today', 'completed-yesterday']
+
+
 def test_get_training_jobs_list_stops_paging_at_the_cap_and_warns(caplog):
     pages_read = []
 
