@@ -1474,6 +1474,9 @@ Representation of an AWS [ElasticSearch Domain](https://docs.aws.amazon.com/elas
 | domainid | Unique identifier for an Amazon ES domain. |
 | encryption\_at\_rest\_options\_enabled | Specify true to enable encryption at rest. |
 | deleted | Status of the deletion of an Amazon ES domain. True if deletion of the domain is complete. False if domain deletion is still in progress. |
+| access\_policies | The domain's resource-based access policy, as JSON text. |
+| advanced\_security\_options\_enabled | Whether fine-grained access control is on. An open access policy is normal with it, so read the two together. |
+| advanced\_security\_options\_anonymous\_auth\_enabled | True during the 30-day migration period after fine-grained access control is turned on for an existing domain. Until it ends, requests without credentials still get in. |
 | **id** | same as `domainid` |
 | **arn** |Amazon Resource Name (ARN) of an Amazon ES domain. |
 | exposed\_internet | `exposed_internet` is set to `True` if the ElasticSearch domain has a policy applied to it that makes it internet-accessible.  This policy determination is made by using the [policyuniverse](https://github.com/Netflix-Skunkworks/policyuniverse) library.  The code for this augmentation is implemented at `cartography.intel.aws.elasticsearch._process_access_policy()`. |
@@ -2973,6 +2976,7 @@ Representation of an AWS [SQS Queue](https://docs.aws.amazon.com/AWSSimpleQueueS
 | visibility\_timeout | The visibility timeout for the queue. |
 | kms\_master\_key\_id | The ID of an AWS managed customer master key (CMK) for Amazon SQS or a custom CMK. |
 | kms\_data\_key\_reuse\_period\_seconds | The length of time, in seconds, for which Amazon SQS can reuse a data key to encrypt or decrypt messages before calling AWS KMS again. |
+| sqs\_managed\_sse\_enabled | Whether the queue is encrypted with SQS-owned keys. Not set when AWS did not return it. |
 | fifo\_queue | Whether or not the queue is FIFO. |
 | content\_based\_deduplication | Whether or not content-based deduplication is enabled for the queue. |
 | deduplication\_scope | Specifies whether message deduplication occurs at the message group or queue level. |

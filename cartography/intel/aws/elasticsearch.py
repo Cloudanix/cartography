@@ -100,7 +100,10 @@ def _load_es_domains(
     es.encryption_at_rest_options_enabled = record.EncryptionAtRestOptions.Enabled,
     es.encryption_at_rest_options_kms_key_id = record.EncryptionAtRestOptions.KmsKeyId,
     es.log_publishing_options_cloudwatch_log_group_arn = record.LogPublishingOptions.CloudWatchLogsLogGroupArn,
-    es.log_publishing_options_enabled = record.LogPublishingOptions.Enabled
+    es.log_publishing_options_enabled = record.LogPublishingOptions.Enabled,
+    es.access_policies = record.AccessPolicies,
+    es.advanced_security_options_enabled = record.AdvancedSecurityOptions.Enabled,
+    es.advanced_security_options_anonymous_auth_enabled = record.AdvancedSecurityOptions.AnonymousAuthEnabled
     WITH es
     MATCH (account:AWSAccount{id: $AWS_ACCOUNT_ID})
     MERGE (account)-[r:RESOURCE]->(es)
