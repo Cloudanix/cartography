@@ -21,6 +21,7 @@ from cartography.intel.azure.exposure_layers.network import nsg_open
 from cartography.intel.azure.exposure_layers.network import nsg_open_from
 from cartography.intel.azure.exposure_layers.network import source_covers
 from cartography.intel.azure.exposure_layers.network import SubnetFacts
+from cartography.intel.azure.exposure_layers.reach import union_of
 from cartography.intel.exposure.layers import Reach
 from cartography.intel.exposure.ports import PortSet
 
@@ -212,13 +213,80 @@ def test_firewall_dnat_world_vs_restricted_source():
         ['tcp:22-22'], {'azure_firewall_dnat:fw'},
     )
     assert results[NIC]['rdp'].ports.is_empty()
-    entry = {'type': 'azure_firewall', 'id': 'fw'}
+    entry = {'type': 'azure_firewall', 'id': 'fw', 'listener_ports': ['tcp:2222-2222']}
     dnat = {'hop': 'dnat_rule', 'id': 'fw/rules/2222', 'rule': 'Any -> 20.8.8.8:2222 => 10.0.3.30:22'}
     assert _paths(results[NIC]['ssh']) == [{
         'via': 'azure_firewall_dnat:fw', 'ports': ['tcp:22-22'], 'entry': entry,
         'hops': [{'hop': 'firewall', 'id': 'fw'}, dnat],
     }]
     assert _paths(fw) == [{'via': 'dnat_rule', 'ports': ['tcp:2222-2222'], 'entry': entry, 'hops': [dnat]}]
+
+
+def _listener_ports(reach):
+    return [p['entry']['listener_ports'] for p in _paths(reach)]
+
+
+def test_firewall_entry_names_outside_port_and_protocol():
+    for protocols, expected in (
+        (['TCP'], ['tcp:5353-5353']),
+        (['UDP'], ['udp:5353-5353']),
+        (['TCP', 'UDP'], ['tcp:5353-5353', 'udp:5353-5353']),
+        (['Any'], ['tcp:5353-5353', 'udp:5353-5353']),
+    ):
+        results = {NIC: {'dns': Reach()}}
+        rule = {**_dnat(port='5353', translated_port='53'), 'protocols': protocols}
+        fw = firewalls([_firewall([rule])], _backends(results, [('dns', '10.0.3.30', 'vnet/subnets/app', [])]))['fw']
+        assert _listener_ports(results[NIC]['dns']) == [expected]
+        assert _listener_ports(fw) == [expected]
+
+
+def test_firewall_rules_to_one_backend_list_every_outside_port():
+    several = {**_dnat(port='8443', translated_port='443'), 'destination_ports': ['8443', '9000-9001']}
+    expected = ['tcp:2222-2222', 'tcp:8443-8443', 'tcp:9000-9001']
+    for rules in ([_dnat(), several], [several, _dnat()]):
+        results = {NIC: {'vm': Reach()}}
+        firewalls([_firewall(rules)], _backends(results, [('vm', '10.0.3.30', 'vnet/subnets/app', [])]))
+        path = _paths(results[NIC]['vm'])[0]
+        assert (path['ports'], path['entry']['listener_ports']) == (['tcp:22-22', 'tcp:443-443'], expected)
+
+
+def test_firewall_backends_list_only_their_own_outside_ports():
+    results = {NIC: {'a': Reach(), 'b': Reach()}}
+    backends = _backends(
+        results, [('a', '10.0.3.30', 'vnet/subnets/app', []), ('b', '10.0.3.31', 'vnet/subnets/app', [])],
+    )
+    rules = [_dnat(), _dnat(translated='10.0.3.31', port='8443', translated_port='443')]
+
+    fw = firewalls([_firewall(rules)], backends)['fw']
+
+    assert _listener_ports(results[NIC]['a']) == [['tcp:2222-2222']]
+    assert _listener_ports(results[NIC]['b']) == [['tcp:8443-8443']]
+    assert _listener_ports(fw) == [['tcp:2222-2222', 'tcp:8443-8443']]
+    # A VM with both NICs is reached on both ports; the NICs keep their own.
+    vm = union_of([{'id': 'vm', 'nics': ['a', 'b']}], 'nics', results[NIC])['vm']
+    assert _listener_ports(vm) == [['tcp:2222-2222', 'tcp:8443-8443']]
+    assert _listener_ports(results[NIC]['a']) == [['tcp:2222-2222']]
+
+
+def test_firewall_rule_closed_by_nsg_lists_no_outside_port():
+    closed = _dnat()
+    opened = _dnat(port='8443', translated_port='443')
+    nsg_rules = {'nsg': [_rule(100, access='Deny', source='10.0.60.0/26', ports='22')]}
+    for rules, expected in (([closed], []), ([closed, opened], [['tcp:8443-8443']])):
+        results = {NIC: {'vm': Reach()}}
+        nics = [('vm', '10.0.3.30', 'vnet/subnets/app', ['nsg'])]
+        fw = firewalls([_firewall(rules)], _backends(results, nics, nsg_rules=nsg_rules))['fw']
+        assert _listener_ports(results[NIC]['vm']) == expected
+        assert _listener_ports(fw) == expected
+
+
+def test_firewall_protocol_closed_by_nsg_is_not_listed():
+    results = {NIC: {'dns': Reach()}}
+    nsg_rules = {'nsg': [_rule(100, access='Deny', source='10.0.60.0/26', ports='53', protocol='Udp')]}
+    rule = {**_dnat(port='5353', translated_port='53'), 'protocols': ['TCP', 'UDP']}
+    nics = [('dns', '10.0.3.30', 'vnet/subnets/app', ['nsg'])]
+    firewalls([_firewall([rule])], _backends(results, nics, nsg_rules=nsg_rules))
+    assert _listener_ports(results[NIC]['dns']) == [['tcp:5353-5353']]
 
 
 def test_dnat_from_world_needs_this_firewalls_address():
@@ -304,3 +372,4 @@ def test_firewall_translated_fqdn_reaches_web_app():
     assert (results[WEB_APP]['app'].ports.to_strings(), results[WEB_APP]['app'].via) == (
         ['tcp:443-443'], {'azure_firewall_dnat:fw'},
     )
+    assert _listener_ports(results[WEB_APP]['app']) == [['tcp:8443-8443']]

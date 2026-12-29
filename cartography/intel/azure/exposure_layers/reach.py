@@ -25,6 +25,7 @@ import neo4j
 
 from cartography.intel.azure.exposure_layers import gateways
 from cartography.intel.azure.exposure_layers.network import add_gated_path
+from cartography.intel.azure.exposure_layers.network import add_listener_path
 from cartography.intel.azure.exposure_layers.network import for_sku
 from cartography.intel.azure.exposure_layers.network import Gate
 from cartography.intel.azure.exposure_layers.network import gate
@@ -114,7 +115,7 @@ def merge(into: Reach, other: Reach) -> None:
     into.ports = into.ports | other.ports
     into.via |= other.via
     for via, path in other.paths.items():
-        into.add_path(path["ports"], via, path["hops"], path["entry"])
+        add_listener_path(into, path["ports"], via, path["hops"], path["entry"])
     into.blocked.extend(b for b in other.blocked if b not in into.blocked)
 
 

@@ -534,7 +534,8 @@ def test_front_doors_and_easy_auth(neo4j_session):
         'rule': 'Any -> 20.8.8.8:2222 => 10.0.3.30:22',
     }
     assert _json(neo4j_session, vm, 'vm-dnat-ssh', 'exposure_paths') == [{
-        'via': f'azure_firewall_dnat:{FW_ID}', 'ports': ['tcp:22-22'], 'entry': {'type': 'azure_firewall', 'id': FW_ID},
+        'via': f'azure_firewall_dnat:{FW_ID}', 'ports': ['tcp:22-22'],
+        'entry': {'type': 'azure_firewall', 'id': FW_ID, 'listener_ports': ['tcp:2222-2222']},
         'hops': [{'hop': 'firewall', 'id': FW_ID}, dnat],
     }]
     # Public IP shut by its NSG, but reachable through the gateway: nothing to explain.
