@@ -14,13 +14,11 @@ from cartography.intel.azure.util import console_link
 
 
 def test_azure_role_managed_type():
-    # Azure built-in roles surface either a roleDefinitions type or an explicit BuiltInRole role_type.
-    assert iam._azure_role_managed_type({"type": "Microsoft.Authorization/roleDefinitions"}) == "predefined"
-    assert iam._azure_role_managed_type({"role_type": "BuiltInRole"}) == "predefined"
-    # Customer-authored roles report CustomRole / roleAssignments.
-    assert iam._azure_role_managed_type(
-        {"type": "Microsoft.Authorization/roleAssignments", "role_type": "CustomRole"},
-    ) == "custom"
+    # Every role definition has the same resource type, custom roles too. Only role_type tells them apart.
+    resource_type = "Microsoft.Authorization/roleDefinitions"
+    assert iam._azure_role_managed_type({"type": resource_type, "role_type": "BuiltInRole"}) == "predefined"
+    assert iam._azure_role_managed_type({"type": resource_type, "role_type": "CustomRole"}) == "custom"
+    assert iam._azure_role_managed_type({"type": resource_type}) == "custom"
     assert iam._azure_role_managed_type({}) == "custom"
 
 
@@ -172,6 +170,7 @@ def _role_definition(role_name, actions, data_actions, not_data_actions, role_ty
     return RoleDefinition.deserialize({
         "id": f"/subscriptions/sub-1/providers/Microsoft.Authorization/roleDefinitions/{role_name}",
         "name": role_name,
+        "type": "Microsoft.Authorization/roleDefinitions",
         "properties": {
             "roleName": role_name,
             "type": role_type,
@@ -189,6 +188,18 @@ def _roles_by_name(*role_definitions):
     client = MagicMock()
     client.role_definitions.list.return_value = list(role_definitions)
     return {role["role_name"]: role for role in iam.get_roles_list("sub-1", client, {})}
+
+
+def test_get_roles_list_tells_custom_roles_from_built_in_ones():
+    roles = _roles_by_name(
+        _role_definition("Owner", ["*"], [], []),
+        _role_definition("Everything But Delete", ["*"], [], [], role_type="CustomRole"),
+    )
+
+    assert {name: (role["managed_type"], role["role_owner_type"]) for name, role in roles.items()} == {
+        "Owner": ("predefined", "predefined"),
+        "Everything But Delete": ("custom", "custom"),
+    }
 
 
 def test_get_roles_list_keeps_data_actions_out_of_the_flat_permissions():
