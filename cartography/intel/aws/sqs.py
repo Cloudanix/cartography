@@ -91,6 +91,7 @@ def load_sqs_queues(
             queue.visibility_timeout = sqs_queue.VisibilityTimeout,
             queue.kms_master_key_id = sqs_queue.KmsMasterKeyId,
             queue.kms_data_key_reuse_period_seconds = sqs_queue.KmsDataKeyReusePeriodSeconds,
+            queue.sqs_managed_sse_enabled = sqs_queue.sqs_managed_sse_enabled,
             queue.fifo_queue = sqs_queue.FifoQueue,
             queue.consolelink = sqs_queue.consolelink,
             queue.content_based_deduplication = sqs_queue.ContentBasedDeduplication,
@@ -114,6 +115,8 @@ def load_sqs_queues(
         queue['LastModifiedTimestamp'] = int(queue['LastModifiedTimestamp'])
         queue['consolelink'] = aws_console_link.get_console_link(arn=queue['QueueArn'])
         queue['policy_internet_accessible'] = is_resource_policy_internet_accessible(queue.get('Policy'))
+        # AWS sends 'true' / 'false' as text. Anything else stays null: unknown is not "not encrypted".
+        queue['sqs_managed_sse_enabled'] = {'true': True, 'false': False}.get(queue.get('SqsManagedSseEnabled', ''))
         redrive_policy = queue.get('RedrivePolicy')
         if redrive_policy:
             try:

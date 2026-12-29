@@ -34,3 +34,11 @@ def test_transform_topics_evaluates_the_topic_policy(mocker):
     assert {t['TopicArn']: t['policy_internet_accessible'] for t in topics} == {
         OPEN: True, SCOPED: False, DEFAULT: False,
     }
+
+
+def test_load_sns_topic_stores_the_policy_text():
+    tx = MagicMock()
+
+    sns._load_sns_topic_tx(tx, [{'TopicArn': OPEN, 'attributes': {'Policy': _policy()}}], '111111111111', 1)
+
+    assert 'topic.policy = record.attributes.Policy' in tx.run.call_args.args[0]

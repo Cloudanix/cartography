@@ -119,6 +119,7 @@ def _load_sns_topic_tx(tx: neo4j.Transaction, topics: List[Dict], current_aws_ac
         topic.owner = record.attributes.Owner,
         topic.subscriptions_pending = record.attributes.SubscriptionsPending,
         topic.kms_master_key_id = record.attributes.KmsMasterKeyId,
+        topic.policy = record.attributes.Policy,
         topic.policy_internet_accessible = record.policy_internet_accessible
     WITH topic
     MATCH (owner:AWSAccount{id: $AWS_ACCOUNT_ID})
