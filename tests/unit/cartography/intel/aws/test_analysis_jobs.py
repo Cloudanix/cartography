@@ -102,7 +102,8 @@ def test_account_sync_runs_the_beanstalk_exposure_job_after_the_elb_and_instance
 # The post-sync analysis subrun runs the exposure jobs WITHOUT a sync before it, and its inventory export is the last
 # one the console loads: an analysis job that REMOVEs one of these drops it from the asset until the next sync.
 SYNC_OWNED_PROPERTIES = {
-    "S3Bucket": {"anonymous_access", "anonymous_actions"},  # s3.load_s3_details (+ cleanup aws_s3_details.json)
+    # s3.load_s3_details (+ cleanup aws_s3_details.json), s3.set_account_restrict_on_buckets
+    "S3Bucket": {"anonymous_access", "anonymous_actions", "account_restrict_public_buckets", "policy_document"},
     "APIGatewayRestAPI": {"anonymous_access", "anonymous_actions"},  # apigateway._set_default_values
     "AWSLambda": {"anonymous_access", "anonymous_actions"},  # lambda_function.load_lambda_functions
     "KMSKey": {"anonymous_access", "anonymous_actions"},  # kms._load_kms_key_policies / _set_default_values

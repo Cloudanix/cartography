@@ -270,6 +270,25 @@ def load_account_public_access_block(
 
 
 @timeit
+def set_account_restrict_on_buckets(
+    neo4j_session: neo4j.Session, account_id: str, restrict_public_buckets: Optional[bool],
+) -> None:
+    """
+    Copies the account-level RestrictPublicBuckets to the account's buckets, so a bucket shows whether its account
+    restricts public policies. None removes the property: unknown.
+    """
+    run_write_query(
+        neo4j_session,
+        """
+        MATCH (:AWSAccount{id: $AWS_ID})-[:RESOURCE]->(s:S3Bucket)
+        SET s.account_restrict_public_buckets = $restrict_public_buckets
+        """,
+        AWS_ID=account_id,
+        restrict_public_buckets=restrict_public_buckets,
+    )
+
+
+@timeit
 def _is_common_exception(e: Exception, bucket: Dict) -> bool:
     error_msg = "Failed to retrieve S3 bucket detail"
     if "AccessDenied" in e.args[0]:
@@ -350,6 +369,16 @@ def _load_s3_policies(
     """
 
     policies = add_bucket_policy_documents(policies, boto3_session)
+
+    # A bucket whose policy was deleted or can't be read has no row below, so it would keep the old document.
+    run_write_query(
+        neo4j_session,
+        """
+        MATCH (:AWSAccount{id: $AWS_ACCOUNT_ID})-[:RESOURCE]->(s:S3Bucket)
+        REMOVE s.policy_document
+        """,
+        AWS_ACCOUNT_ID=aws_account_id,
+    )
 
     # Plain SET of this sync's evaluation: an OR with the old value kept a bucket public forever.
     # RestrictPublicBuckets on the bucket or its account (both loaded before this) limits a public
@@ -937,6 +966,8 @@ def sync(
 ) -> None:
     tic = time.perf_counter()
     logger.info("Syncing S3 for account '%s'.", current_aws_account_id)
+    # Cleared first and set last, so a sync that fails part way leaves it unknown and not the previous sync's value.
+    set_account_restrict_on_buckets(neo4j_session, current_aws_account_id, None)
     bucket_data = get_s3_bucket_list(boto3_session)
     logger.info(
         f"s3 account={current_aws_account_id}: bucket list fetch done — {len(bucket_data)} buckets"
@@ -952,9 +983,8 @@ def sync(
     account_block = get_account_public_access_block(
         boto3_session, current_aws_account_id, regions[0] if regions else None,
     )
-    load_account_public_access_block(
-        neo4j_session, current_aws_account_id, parse_account_public_access_block(account_block),
-    )
+    account_settings = parse_account_public_access_block(account_block)
+    load_account_public_access_block(neo4j_session, current_aws_account_id, account_settings)
 
     t1 = time.perf_counter()
     acl_and_policy_data_iter = get_s3_bucket_details(boto3_session, bucket_data)
@@ -968,6 +998,10 @@ def sync(
     )
     cleanup_s3_bucket_acl_and_policy(neo4j_session, common_job_parameters)
     cleanup_s3_buckets(neo4j_session, common_job_parameters)
+    # After the cleanup: a bucket that moved to another account is no longer linked to this one.
+    set_account_restrict_on_buckets(
+        neo4j_session, current_aws_account_id, account_settings["s3_restrict_public_buckets"],
+    )
     toc = time.perf_counter()
     logger.info(f"s3 account={current_aws_account_id}: details + cleanup done in {toc - t1:0.4f}s")
     logger.info(f"Time to process AWS S3: {toc - tic:0.4f} seconds")

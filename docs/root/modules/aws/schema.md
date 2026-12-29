@@ -2361,6 +2361,7 @@ Representation of an AWS S3 [Bucket](https://docs.aws.amazon.com/AmazonS3/latest
 | ignore\_public\_acls | Specifies whether Amazon S3 should ignore public ACLs for this bucket and objects in this bucket. |
 | block\_public\_acls | Specifies whether Amazon S3 should block public bucket policies for this bucket. |
 | restrict\_public\_buckets | Specifies whether Amazon S3 should restrict public bucket policies for this bucket. |
+| account\_restrict\_public\_buckets | Specifies whether the AWS account restricts public bucket policies for all of its buckets. Not set if the account setting could not be read or the last S3 sync did not finish. |
 
 #### Relationships
 

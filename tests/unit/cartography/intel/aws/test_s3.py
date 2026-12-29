@@ -66,3 +66,60 @@ def test_account_public_access_block_unknown_when_unreadable():
 
         assert block is None
         assert s3.parse_account_public_access_block(block) == unknown
+
+
+def _run_sync(monkeypatch, failing_step=None):
+    """Runs s3.sync() with every step stubbed. Returns the steps in order, with the values set on the buckets."""
+    calls = []
+
+    def stub(name, result=None):
+        def run(*args, **kwargs):
+            calls.append(name)
+            if name == failing_step:
+                raise RuntimeError(name)
+            return result
+        monkeypatch.setattr(s3, name, run)
+
+    stub('get_s3_bucket_list', {'Buckets': []})
+    stub('get_account_public_access_block', {})
+    for name in (
+        'load_s3_buckets', 'load_account_public_access_block', 'get_s3_bucket_details', 'load_s3_details',
+        'cleanup_s3_bucket_acl_and_policy', 'cleanup_s3_buckets', 'merge_module_sync_metadata',
+    ):
+        stub(name)
+    monkeypatch.setattr(
+        s3, 'set_account_restrict_on_buckets', lambda _session, account_id, value: calls.append((account_id, value)),
+    )
+    try:
+        s3.sync(MagicMock(), MagicMock(), ['us-east-1'], ACCOUNT_ID, 1, {})
+    except RuntimeError:
+        assert failing_step
+    return calls
+
+
+def test_sync_clears_the_account_setting_first_and_sets_it_after_the_cleanup(monkeypatch):
+    calls = _run_sync(monkeypatch)
+
+    assert calls[0] == (ACCOUNT_ID, None)
+    assert calls.index((ACCOUNT_ID, False)) == calls.index('cleanup_s3_buckets') + 1
+
+
+def test_failed_sync_leaves_the_account_setting_unknown(monkeypatch):
+    for step in ('get_s3_bucket_list', 'load_s3_details', 'cleanup_s3_buckets'):
+        calls = _run_sync(monkeypatch, failing_step=step)
+
+        assert [call for call in calls if isinstance(call, tuple)] == [(ACCOUNT_ID, None)]
+
+
+def test_old_policy_documents_are_cleared_before_the_new_ones_are_loaded(monkeypatch):
+    writes = []
+    monkeypatch.setattr(s3, 'run_write_query', lambda _session, query, **params: writes.append((query, params)))
+    monkeypatch.setattr(s3, 'load_graph_data', lambda _session, _query, rows, **_params: writes.append(rows))
+
+    # No bucket has a policy any more: there is nothing to load, and the old ones must still go.
+    s3._load_s3_policies(MagicMock(), [], ACCOUNT_ID, 1, MagicMock())
+
+    (query, params), rows = writes
+    assert 'REMOVE s.policy_document' in query
+    assert params == {'AWS_ACCOUNT_ID': ACCOUNT_ID}
+    assert rows == []

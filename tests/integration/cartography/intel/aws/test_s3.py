@@ -387,6 +387,41 @@ def test_s3_ingest_policy_access_honours_restrict_public_buckets(neo4j_session):
     }
 
 
+def test_s3_policy_document_is_removed_when_the_policy_is_deleted(neo4j_session):
+    policy = {
+        'Policy': '{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", '
+                  '"Action": "s3:PutObject", "Resource": "arn:aws:s3:::b/*"}]}',
+    }
+    _seed_bpa_buckets(neo4j_session, [{'name': 'policy-kept'}, {'name': 'policy-deleted'}])
+    other_account_id = '444455556665'
+    _seed_bpa_buckets(
+        neo4j_session, [{'name': 'policy-other-account'}], _account_bpa_params('policy-other', other_account_id),
+    )
+    neo4j_session.run(
+        "MATCH (s:S3Bucket) WHERE s.name STARTS WITH 'policy-' SET s.policy_document = $document",
+        document=policy['Policy'],
+    )
+    boto3_session = MagicMock()
+    boto3_session.client.return_value.get_bucket_policy.return_value = policy
+    details = [
+        ('policy-kept', None, policy, None, None, None, None),
+        ('policy-deleted', None, None, None, None, None, None),
+    ]
+
+    cartography.intel.aws.s3.load_s3_details(
+        neo4j_session, iter(details), BPA_ACCOUNT_ID, TEST_UPDATE_TAG, BPA_JOB_PARAMETERS, boto3_session,
+    )
+
+    nodes = neo4j_session.run(
+        "MATCH (s:S3Bucket) WHERE s.name STARTS WITH 'policy-' RETURN s.name AS name, s.policy_document AS document",
+    )
+    assert {n['name']: n['document'] for n in nodes} == {
+        'policy-kept': policy['Policy'],
+        'policy-deleted': None,
+        'policy-other-account': policy['Policy'],
+    }
+
+
 def _account_bpa_params(name, account_id):
     return {**BPA_JOB_PARAMETERS, 'AWS_ID': account_id, 'ORGANIZATION_ID': f'o-{name}', 'WORKSPACE_ID': f'ws-{name}'}
 
@@ -435,6 +470,26 @@ def test_s3_exposure_honours_account_public_access_block(neo4j_session):
         'acct-unknown-policy-public': ['policy'],
         'acct-unknown-acl-public': ['acl'],
     }
+
+
+def test_account_restrict_public_buckets_is_set_on_its_own_buckets(neo4j_session):
+    values = {'acct-restrict': True, 'acct-unset': False, 'acct-unknown': None}
+    for name in values:
+        account_id, _ = ACCOUNT_BPA_CASES[name]
+        _seed_bpa_buckets(neo4j_session, [{'name': f'copy-{name}'}], _account_bpa_params(name, account_id))
+        # Left by an earlier sync, so an unknown setting has something to clear.
+        cartography.intel.aws.s3.set_account_restrict_on_buckets(neo4j_session, account_id, True)
+
+    for name, value in values.items():
+        cartography.intel.aws.s3.set_account_restrict_on_buckets(neo4j_session, ACCOUNT_BPA_CASES[name][0], value)
+
+    nodes = neo4j_session.run(
+        """
+        MATCH (s:S3Bucket) WHERE s.name STARTS WITH 'copy-'
+        RETURN s.name AS name, s.account_restrict_public_buckets AS restricted
+        """,
+    )
+    assert {n['name']: n['restricted'] for n in nodes} == {f'copy-{name}': value for name, value in values.items()}
 
 
 def test_s3_ingest_policy_access_honours_account_restrict_public_buckets(neo4j_session):
