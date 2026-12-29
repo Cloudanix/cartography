@@ -773,7 +773,7 @@ def test_instance_exposure_firewall_paths(neo4j_session):
                 'id': 'fw-internal', 'vpc': 'vpc-e', 'protocol': 'tcp', 'fromport': 22, 'toport': 22,
                 'source': '10.0.0.0/8',
             },
-            # Target-tagged firewalls; port ranges that contain a sensitive port, protocol all, and none.
+            # Target-tagged firewalls. Any open port counts, not only the well-known ones.
             {
                 'id': 'fw-web-range', 'vpc': 'vpc-f', 'protocol': 'tcp', 'fromport': 1, 'toport': 1000,
                 'source': anywhere, 'tags': ['web'],
@@ -787,6 +787,12 @@ def test_instance_exposure_firewall_paths(neo4j_session):
                 'id': 'fw-ssh-tag', 'vpc': 'vpc-f', 'protocol': 'tcp', 'fromport': 22, 'toport': 22,
                 'source': anywhere, 'tags': ['ssh'],
             },
+            {
+                'id': 'fw-media-udp', 'vpc': 'vpc-f', 'protocol': 'udp', 'fromport': 10000, 'toport': 30000,
+                'source': anywhere, 'tags': ['media'],
+            },
+            # Ping only: no port to connect to.
+            {'id': 'fw-icmp', 'vpc': 'vpc-f', 'protocol': 'icmp', 'source': anywhere, 'tags': ['ping']},
         ],
     )
     ext = '34.1.1.1'
@@ -804,6 +810,8 @@ def test_instance_exposure_firewall_paths(neo4j_session):
             {'id': 'vm-tag-all', 'nat_ip': ext, 'vpc': 'vpc-f', 'tags': ['any']},
             {'id': 'vm-tag-high', 'nat_ip': ext, 'vpc': 'vpc-f', 'tags': ['app']},
             {'id': 'vm-tag-ssh', 'nat_ip': ext, 'vpc': 'vpc-f', 'tags': ['ssh']},
+            {'id': 'vm-tag-udp', 'nat_ip': ext, 'vpc': 'vpc-f', 'tags': ['media']},
+            {'id': 'vm-tag-icmp', 'nat_ip': ext, 'vpc': 'vpc-f', 'tags': ['ping']},
             {'id': 'vm-untagged', 'nat_ip': ext, 'vpc': 'vpc-f'},
         ],
     )
@@ -827,7 +835,9 @@ def test_instance_exposure_firewall_paths(neo4j_session):
         'vm-default-ssh': ['unrestricted_access_from_firewall'],
         'vm-tag-range': ['unrestricted_access_from_firewall'],
         'vm-tag-all': ['unrestricted_access_from_firewall'],
+        'vm-tag-high': ['unrestricted_access_from_firewall'],
         'vm-tag-ssh': ['unrestricted_access_from_firewall'],
+        'vm-tag-udp': ['unrestricted_access_from_firewall'],
     }
 
 

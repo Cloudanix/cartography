@@ -150,14 +150,54 @@ def test_vm_exposure_ignores_egress_route_and_bastion(neo4j_session):
 
     _nic(neo4j_session, 'vmx-nic-out', nsg_id='vmx-nsg-out')
     _vm(neo4j_session, 'vmx-outbound', 'vmx-nic-out')
-    _nic(neo4j_session, 'vmx-nic-in', nsg_id='vmx-nsg-in')
+    _nic(neo4j_session, 'vmx-nic-in', nsg_id='vmx-nsg-in', public_ip=True)
     _vm(neo4j_session, 'vmx-inbound', 'vmx-nic-in')
 
     run_analysis_job('azure_vm_asset_exposure.json', neo4j_session, PARAMS)
 
     assert _exposed(neo4j_session, 'AzureVirtualMachine', 'vmx-') == {
-        'vmx-inbound': ['direct_ipv4', 'public_ssh'],
+        'vmx-inbound': ['direct_ipv4', 'public_ip', 'public_ssh'],
     }
+
+
+def test_vm_exposure_needs_a_public_address(neo4j_session):
+    _scope(neo4j_session)
+    _nsg(neo4j_session, 'vma-nsg-open', [{**INBOUND_ANY, 'destination_port_range': '22'}])
+    _subnet(neo4j_session, 'vma-subnet-open', nsg_id='vma-nsg-open')
+
+    # Open rules on the NIC or on its subnet, but no address the internet can connect to.
+    _nic(neo4j_session, 'vma-nic-private', nsg_id='vma-nsg-open')
+    _vm(neo4j_session, 'vma-private', 'vma-nic-private')
+    _nic(neo4j_session, 'vma-nic-private-subnet', subnet_id='vma-subnet-open')
+    _vm(neo4j_session, 'vma-private-subnet', 'vma-nic-private-subnet')
+
+    # The same rules behind a public load balancer.
+    _nic(neo4j_session, 'vma-nic-lb', nsg_id='vma-nsg-open')
+    _vm(neo4j_session, 'vma-behind-lb', 'vma-nic-lb')
+    neo4j_session.run(
+        "MATCH (n:AzureNetworkInterface{id: 'vma-nic-lb'}) MERGE (lb:AzureNetworkLoadBalancer{id: 'vma-lb'}) "
+        "MERGE (f:AzureLoadBalancerFrontendIPConfiguration{id: 'vma-lb-front'}) "
+        "MERGE (p:AzurePublicIPAddress{id: 'vma-lb-pip'}) MERGE (n)-[:CONNECTED_TO]->(lb) "
+        "MERGE (lb)-[:HAS]->(f) MERGE (f)-[:MEMBER_PUBLIC_IP_ADDRESS]->(p)",
+    )
+
+    # Another subscription's VM keeps its flag: this run must not touch it.
+    neo4j_session.run(
+        "MERGE (s:AzureSubscription{id: 'vma-other-sub'}) MERGE (v:AzureVirtualMachine{id: 'vma-other-sub-vm'}) "
+        "SET v.exposed_internet = true, v.exposed_internet_type = ['direct_ipv4'] MERGE (s)-[:RESOURCE]->(v)",
+    )
+
+    run_analysis_job('azure_vm_asset_exposure.json', neo4j_session, PARAMS)
+
+    assert _exposed(neo4j_session, 'AzureVirtualMachine', 'vma-') == {
+        'vma-behind-lb': ['direct_ipv4', 'public_load_balancer', 'public_ssh'],
+        'vma-other-sub-vm': ['direct_ipv4'],
+    }
+    left_over = neo4j_session.run(
+        "MATCH (v:AzureVirtualMachine) WHERE v.id STARTS WITH 'vma-private' "
+        "AND (v.exposed_internet_type IS NOT NULL OR v.publicContext IS NOT NULL) RETURN v.id",
+    ).value()
+    assert left_over == []
 
 
 def test_nic_exposure_needs_inbound_internet_source(neo4j_session):
