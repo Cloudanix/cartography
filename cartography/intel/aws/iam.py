@@ -7,7 +7,9 @@ from concurrent.futures import as_completed
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from datetime import timezone
+from functools import lru_cache
 from typing import Any
+from typing import Callable
 from typing import Dict
 from typing import List
 from typing import Optional
@@ -601,6 +603,101 @@ def _trust_conditions_by_principal(statements: List[Dict]) -> Dict[str, Dict[str
     return conditions
 
 
+# Who a role lets in when its trust policy is open to strangers (AWSRole.trust_open_to).
+TRUST_ANY_AWS_ACCOUNT = "any_aws_account"
+TRUST_ANY_GITHUB_REPOSITORY = "any_github_repository"
+_GITHUB_ISSUER = "token.actions.githubusercontent.com"
+# StringLike patterns for GitHub's sub claim that leave the owner and the repository open. A stranger picks the
+# branch, tag and environment names in their own repository, so naming one does not keep them out.
+_ANY_GITHUB_REPOSITORY = re.compile(
+    r"\*|repo:(\*|\*/\*)(:(\*|pull_request|environment:[^:]+|ref:(\*|refs/(\*|(heads|tags)/[^:]+))))?",
+)
+
+
+def _listed(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else [value]
+
+
+def _allows_action(statement: Dict, action: str) -> bool:
+    return any(_action_pattern_matches(p, action) for p in _listed(statement.get("Action", [])))
+
+
+def _github_audience_patterns(condition: Any) -> Optional[List[str]]:
+    """The audiences (as regexes) a GitHub trust condition accepts, when it limits nothing else.
+
+    None when the condition limits who gets in, or holds anything not understood here.
+    """
+    audiences = [".*"]
+    for operator, pairs in (condition or {}).items():
+        operator = operator.lower().removeprefix("foranyvalue:")
+        if operator not in ("stringequals", "stringlike") or not isinstance(pairs, dict):
+            return None
+        for key, value in pairs.items():
+            values = [str(v) for v in _listed(value)]
+            if key.lower() == f"{_GITHUB_ISSUER}:aud" and audiences == [".*"]:
+                audiences = [re.escape(v) for v in values]
+                if operator == "stringlike":
+                    audiences = [a.replace(r"\*", ".*").replace(r"\?", ".") for a in audiences]
+            elif key.lower() == f"{_GITHUB_ISSUER}:sub" and operator == "stringlike":
+                if not any(_ANY_GITHUB_REPOSITORY.fullmatch(v) for v in values):
+                    return None
+            else:
+                return None
+    return audiences
+
+
+def _oidc_provider_audiences(boto3_session: boto3.session.Session, provider_arn: str) -> Optional[List[str]]:
+    """The audiences an identity provider accepts: [] when it no longer exists, None when it can't be read."""
+    try:
+        provider = boto3_session.client("iam").get_open_id_connect_provider(OpenIDConnectProviderArn=provider_arn)
+        return provider.get("ClientIDList", [])
+    except ClientError as e:
+        if e.response["Error"]["Code"] == "NoSuchEntity":
+            return []
+        logger.warning(f"Could not read the GitHub identity provider; roles that trust it stay unknown. {e}")
+        return None
+
+
+def _trust_open_to(
+    policy_document: Any, account_id: str, provider_audiences: Callable[[str], Optional[List[str]]],
+) -> Optional[List[str]]:
+    """Which strangers a role's trust policy lets in. [] when none is proven, None when it can't be told.
+
+    Only what the policy itself proves counts. A Deny, NotPrincipal, NotAction or any condition not understood
+    means no proof. A role that trusts a deleted provider, or an audience the provider doesn't accept, can't be
+    assumed.
+    """
+    if not isinstance(policy_document, dict):
+        return None
+    statements = [s for s in _listed(policy_document.get("Statement", [])) if isinstance(s, dict)]
+    if any(s.get("Effect") != "Allow" for s in statements):
+        return []
+
+    open_to = set()
+    unknown = False
+    for statement in statements:
+        condition = statement.get("Condition")
+        for principal_type, principal in _parse_principal_entries(statement.get("Principal", {})):
+            if principal_type == "AWS" and principal == "*":
+                if not condition and _allows_action(statement, "sts:assumerole"):
+                    open_to.add(TRUST_ANY_AWS_ACCOUNT)
+                continue
+            # The provider has to be in the role's own account.
+            if principal_type != "Federated" or not str(principal).endswith(
+                f":iam::{account_id}:oidc-provider/{_GITHUB_ISSUER}",
+            ):
+                continue
+            patterns = _github_audience_patterns(condition)
+            if patterns is None or not _allows_action(statement, "sts:assumerolewithwebidentity"):
+                continue
+            audiences = provider_audiences(principal)
+            if audiences is None:
+                unknown = True
+            elif any(re.fullmatch(p, a) for p in patterns for a in audiences):
+                open_to.add(TRUST_ANY_GITHUB_REPOSITORY)
+    return None if unknown and not open_to else sorted(open_to)
+
+
 @timeit
 def transform_roles(
     boto3_session: boto3.session.Session,
@@ -612,7 +709,15 @@ def transform_roles(
 
     internal_accounts, management_account_id = _get_organization_accounts(boto3_session)
 
+    # Called only for a role that trusts any GitHub repository, once per provider.
+    @lru_cache(maxsize=None)
+    def provider_audiences(provider_arn: str) -> Optional[List[str]]:
+        return _oidc_provider_audiences(boto3_session, provider_arn)
+
     for role in roles:
+        role["TrustOpenTo"] = _trust_open_to(
+            role.get("AssumeRolePolicyDocument"), common_job_parameters["AWS_ACCOUNT_ID"], provider_audiences,
+        )
         ExternalAccountPrincipals = []
         if role["Arn"] in external_access_roles_arn_list:
             trust_conditions = _trust_conditions_by_principal(role["AssumeRolePolicyDocument"]["Statement"])
@@ -937,7 +1042,8 @@ def load_roles(
     rnode.is_service_role = item.is_service_role,
     rnode.is_sso_reserved_role = item.is_sso_reserved_role,
     rnode.type = item.type,
-    rnode.managed_type = item.managed_type
+    rnode.managed_type = item.managed_type,
+    rnode.trust_open_to = item.trust_open_to
     SET rnode.lastupdated = $aws_update_tag
     WITH rnode
     MATCH (aa:AWSAccount{id: $AWS_ACCOUNT_ID})
@@ -1001,6 +1107,7 @@ def load_roles(
             else _aws_role_managed_type(role.get("Path", "")),
             "lastuseddate": role["RoleLastUsed"].get("LastUsedDate") if "RoleLastUsed" in role else None,
             "lastusedregion": role["RoleLastUsed"].get("Region") if "RoleLastUsed" in role else None,
+            "trust_open_to": role.get("TrustOpenTo"),
         }
         for role in roles
     ]

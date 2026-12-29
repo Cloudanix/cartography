@@ -533,6 +533,7 @@ Representation of an AWS [IAM Role](https://docs.aws.amazon.com/IAM/latest/APIRe
 | roleid | The stable and unique string identifying the role.  |
 | name | The friendly name that identifies the role.|
 | createdate| The date and time, in ISO 8601 date-time format, when the role was created. |
+| trust\_open\_to | The strangers the trust policy is proven to let in: `any_aws_account`, `any_github_repository`. Empty when none is proven, not set when the policy or the GitHub identity provider couldn't be read. |
 | **arn** | AWS-unique identifier for this object |
 
 
