@@ -109,3 +109,17 @@ def test_failed_sync_leaves_the_account_setting_unknown(monkeypatch):
         calls = _run_sync(monkeypatch, failing_step=step)
 
         assert [call for call in calls if isinstance(call, tuple)] == [(ACCOUNT_ID, None)]
+
+
+def test_old_policy_documents_are_cleared_before_the_new_ones_are_loaded(monkeypatch):
+    writes = []
+    monkeypatch.setattr(s3, 'run_write_query', lambda _session, query, **params: writes.append((query, params)))
+    monkeypatch.setattr(s3, 'load_graph_data', lambda _session, _query, rows, **_params: writes.append(rows))
+
+    # No bucket has a policy any more: there is nothing to load, and the old ones must still go.
+    s3._load_s3_policies(MagicMock(), [], ACCOUNT_ID, 1, MagicMock())
+
+    (query, params), rows = writes
+    assert 'REMOVE s.policy_document' in query
+    assert params == {'AWS_ACCOUNT_ID': ACCOUNT_ID}
+    assert rows == []

@@ -370,6 +370,16 @@ def _load_s3_policies(
 
     policies = add_bucket_policy_documents(policies, boto3_session)
 
+    # A bucket whose policy was deleted or can't be read has no row below, so it would keep the old document.
+    run_write_query(
+        neo4j_session,
+        """
+        MATCH (:AWSAccount{id: $AWS_ACCOUNT_ID})-[:RESOURCE]->(s:S3Bucket)
+        REMOVE s.policy_document
+        """,
+        AWS_ACCOUNT_ID=aws_account_id,
+    )
+
     # Plain SET of this sync's evaluation: an OR with the old value kept a bucket public forever.
     # RestrictPublicBuckets on the bucket or its account (both loaded before this) limits a public
     # policy to AWS principals and the owner.

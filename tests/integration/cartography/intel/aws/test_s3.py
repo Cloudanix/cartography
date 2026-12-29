@@ -387,6 +387,41 @@ def test_s3_ingest_policy_access_honours_restrict_public_buckets(neo4j_session):
     }
 
 
+def test_s3_policy_document_is_removed_when_the_policy_is_deleted(neo4j_session):
+    policy = {
+        'Policy': '{"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*", '
+                  '"Action": "s3:PutObject", "Resource": "arn:aws:s3:::b/*"}]}',
+    }
+    _seed_bpa_buckets(neo4j_session, [{'name': 'policy-kept'}, {'name': 'policy-deleted'}])
+    other_account_id = '444455556665'
+    _seed_bpa_buckets(
+        neo4j_session, [{'name': 'policy-other-account'}], _account_bpa_params('policy-other', other_account_id),
+    )
+    neo4j_session.run(
+        "MATCH (s:S3Bucket) WHERE s.name STARTS WITH 'policy-' SET s.policy_document = $document",
+        document=policy['Policy'],
+    )
+    boto3_session = MagicMock()
+    boto3_session.client.return_value.get_bucket_policy.return_value = policy
+    details = [
+        ('policy-kept', None, policy, None, None, None, None),
+        ('policy-deleted', None, None, None, None, None, None),
+    ]
+
+    cartography.intel.aws.s3.load_s3_details(
+        neo4j_session, iter(details), BPA_ACCOUNT_ID, TEST_UPDATE_TAG, BPA_JOB_PARAMETERS, boto3_session,
+    )
+
+    nodes = neo4j_session.run(
+        "MATCH (s:S3Bucket) WHERE s.name STARTS WITH 'policy-' RETURN s.name AS name, s.policy_document AS document",
+    )
+    assert {n['name']: n['document'] for n in nodes} == {
+        'policy-kept': policy['Policy'],
+        'policy-deleted': None,
+        'policy-other-account': policy['Policy'],
+    }
+
+
 def _account_bpa_params(name, account_id):
     return {**BPA_JOB_PARAMETERS, 'AWS_ID': account_id, 'ORGANIZATION_ID': f'o-{name}', 'WORKSPACE_ID': f'ws-{name}'}
 
