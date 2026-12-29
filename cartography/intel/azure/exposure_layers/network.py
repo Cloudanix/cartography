@@ -320,6 +320,22 @@ def add_gated_path(
     return True
 
 
+def add_listener_path(reach: Reach, ports: PortSet, via: str, hops: Iterable[Dict], entry: Optional[Dict]) -> None:
+    """
+    Reach.add_path keeps the first entry of a `via`, but each DNAT rule of a firewall has its own
+    outside port. Union their listener_ports, only for the protocols that got through.
+    """
+    if not entry or "listener_ports" not in entry or ports.is_empty():
+        reach.add_path(ports, via, hops, entry)
+        return
+    listening = PortSet.parse(p for p in entry["listener_ports"] if p.split(":")[0] in ports.protocols())
+    if via in reach.paths:
+        listening = listening | PortSet.parse(reach.paths[via]["entry"]["listener_ports"])
+    reach.add_path(ports, via, hops, entry)
+    # A new dict: the caller's entry is shared with other nodes.
+    reach.paths[via]["entry"] = {**entry, "listener_ports": listening.to_strings()}
+
+
 # ---------------------------------------------------------------- graph reads
 
 _NSG_QUERY = f"""

@@ -25,6 +25,7 @@ from typing import Set
 from typing import Tuple
 
 from cartography.intel.azure.exposure_layers.network import add_gated_path
+from cartography.intel.azure.exposure_layers.network import add_listener_path
 from cartography.intel.azure.exposure_layers.network import Gate
 from cartography.intel.azure.exposure_layers.network import gate
 from cartography.intel.azure.exposure_layers.network import nsg_open_from
@@ -135,7 +136,7 @@ def open_backends(
         through = gate(subnet_ids, nsg_ids, backends.subnets, nsgs_from)
         passed = ports & through.ports
         if not passed.is_empty():
-            backends.results[label][target_id].add_path(passed, via, [*hops, *path_hops(through)], entry)
+            add_listener_path(backends.results[label][target_id], passed, via, [*hops, *path_hops(through)], entry)
             opened = True
     return opened or not targets
 
@@ -160,7 +161,7 @@ def open_web_apps(
     apps = backends.results.get(WEB_APP, {})
     for app_id in sorted({backends.apps_by_host.get(_host(f)) for f in fqdns} - {None}):
         if app_id in apps:
-            apps[app_id].add_path(ports, via, [*hops, hop(HOP_SERVICE, app_id)], entry)
+            add_listener_path(apps[app_id], ports, via, [*hops, hop(HOP_SERVICE, app_id)], entry)
 
 
 def ports_of(protocols: Optional[Iterable[Optional[str]]], specs: Iterable[Optional[str]]) -> PortSet:
@@ -267,14 +268,14 @@ def _dnat(fw: Dict, rule: Dict, nsgs_from: Dict[str, PortSet], backends: Backend
     target = resolve_ip(rule.get("translated_address"), backends, near, peered_vnets(backends, near))
     backend = ports_of(rule.get("protocols"), [rule.get("translated_port")])
     rule_hop = hop(HOP_DNAT_RULE, rule.get("id"), dnat_text(rule))
-    entry = {"type": ENTRY_FIREWALL, "id": fw["id"]}
+    listening = ports_of(rule.get("protocols"), rule.get("destination_ports") or [])
+    entry = {"type": ENTRY_FIREWALL, "id": fw["id"], "listener_ports": listening.to_strings()}
     targets = [target] if target else []
     hops = [hop(HOP_FIREWALL, fw["id"]), rule_hop]
     via = f"{VIA_DNAT}{fw['id']}"
     open_web_apps(backends, [rule.get("translated_fqdn")], backend, via, hops, entry)
     if open_backends(backends, nsgs_from, targets, backend, via, hops, entry):
-        listening = ports_of(rule.get("protocols"), rule.get("destination_ports") or [])
-        reach.add_path(listening, VIA_DNAT_RULE, [rule_hop], entry)
+        add_listener_path(reach, listening, VIA_DNAT_RULE, [rule_hop], entry)
 
 
 def firewalls(rows: List[Dict], backends: Backends) -> Dict[str, Reach]:
