@@ -236,6 +236,54 @@ def test_binding_to_another_tenants_service_account_writes_nothing_on_it(neo4j_s
     )
 
 
+def _load_project(neo4j_session, workspace, organization, project):
+    # The real crm loaders: they link the workspace to the organization and record which workspace syncs the project.
+    params = {
+        'UPDATE_TAG': TEST_UPDATE_TAG, 'WORKSPACE_ID': workspace, 'GCP_ORGANIZATION_ID': organization,
+        'GCP_PROJECT_ID': project, 'LIMIT_SIZE': 1000,
+    }
+    crm.load_gcp_organizations(neo4j_session, [{'name': organization}], TEST_UPDATE_TAG, params)
+    crm.load_gcp_projects(
+        neo4j_session, [{'projectId': project, 'projectNumber': '1'}], TEST_UPDATE_TAG, params, None,
+    )
+    return params
+
+
+def test_own_projects_in_another_organization_are_cross_account_and_a_partners_stay_third_party(neo4j_session):
+    # The second project's credentials can't list organizations, so crm put it under a generated one.
+    listed = _load_project(neo4j_session, 'ws-iamt-two', 'organizations/iamt-two-real', 'proj-iamt-two-listed')
+    unlisted = _load_project(neo4j_session, 'ws-iamt-two', 'organizations/iamt-two-generated', 'proj-iamt-two-unlisted')
+    # The credentials also see a partner's organization. The partner is another customer, syncing its own project.
+    partner = _load_project(
+        neo4j_session, 'ws-iamt-two-partner', 'organizations/iamt-two-partner', 'proj-iamt-two-partner',
+    )
+    crm.load_gcp_organizations(neo4j_session, [{'name': partner['GCP_ORGANIZATION_ID']}], TEST_UPDATE_TAG, listed)
+
+    def service_account(params):
+        return f"serviceAccount:svc@{params['GCP_PROJECT_ID']}.iam.gserviceaccount.com"
+
+    for syncing, sibling in ((listed, unlisted), (unlisted, listed)):
+        project = syncing['GCP_PROJECT_ID']
+        role = f'projects/{project}/roles/custom'
+        neo4j_session.run(
+            "MATCH (p:GCPProject{id: $p}) MERGE (p)-[:RESOURCE]->(:GCPRole{id: $r})", p=project, r=role,
+        )
+        bindings = [{
+            'role': role, 'members': [service_account(sibling), service_account(partner)],
+            'parent': 'project', 'parent_id': f'projects/{project}',
+        }]
+        iam.load_bindings(
+            neo4j_session, bindings, project, syncing['GCP_ORGANIZATION_ID'], TEST_UPDATE_TAG, syncing,
+        )
+
+        assert _rows(
+            neo4j_session,
+            "MATCH (:GCPRole{id: $r})-[t:TRUSTS_GCP_PRINCIPAL]->(ep:GCPExternalPrincipal) "
+            "RETURN ep.principal, t.access_type",
+            r=role,
+        ) == {(service_account(sibling), 'CrossAccount'), (service_account(partner), 'ThirdParty')}
+
+
 def test_shared_principals_keep_tenant_facts_on_the_tenants_edges(neo4j_session):
     _seed(neo4j_session)
     # A consultant both customers grant a role to: one GCPUser node for both tenants.
