@@ -391,11 +391,12 @@ def test_load_roles_managed_type(neo4j_session):
         {
             "id": "predefined-builtin-role",
             "type": "Microsoft.Authorization/roleDefinitions",
+            "role_type": "BuiltInRole",
             "roleName": "Owner",
         },
         {
             "id": "custom-role",
-            "type": "Microsoft.Authorization/roleAssignments",
+            "type": "Microsoft.Authorization/roleDefinitions",
             "role_type": "CustomRole",
             "roleName": "MyRole",
         },

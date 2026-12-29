@@ -43,7 +43,8 @@ AZURE_MICROSOFT_TENANT_ID = "f8cdef31-a31e-4b4a-93e4-5f571e91255a"
 
 
 def _azure_role_managed_type(role: Dict) -> str:
-    if role.get("type") == "Microsoft.Authorization/roleDefinitions" or role.get("role_type") == "BuiltInRole":
+    # Not role["type"]: that is the resource type, the same for built-in and custom role definitions.
+    if role.get("role_type") == "BuiltInRole":
         return MANAGED_TYPE_PREDEFINED
     return MANAGED_TYPE_CUSTOM
 
@@ -1318,7 +1319,7 @@ def _load_roles_tx(
     i.role_type = role.role_type,
     i.identity_id = role.identity_id,
     i.role_owner_type = role.role_owner_type,
-    i.managed_type = coalesce(role.managed_type, role.role_owner_type, CASE WHEN role.role_type = 'BuiltInRole' OR role.type = 'Microsoft.Authorization/roleDefinitions' THEN 'predefined' ELSE 'custom' END),
+    i.managed_type = coalesce(role.managed_type, role.role_owner_type, CASE WHEN role.role_type = 'BuiltInRole' THEN 'predefined' ELSE 'custom' END),
     i.region = $region
     WITH i,role
     MATCH (t:AzureTenant{id: $tenant_id})
