@@ -194,10 +194,15 @@ def _get_organization_domains(neo4j_session: neo4j.Session, project_id: str, com
 
 
 def _get_organization_project_ids(neo4j_session: neo4j.Session, organization_id: str, workspace_id: str) -> frozenset:
-    """Return the lowercased ids of the projects synced under this workspace's organization."""
+    """Return the lowercased ids of the customer's own projects, in every organization this workspace owns.
+
+    One customer can have several: a project whose credentials can't list organizations is put under a generated one.
+    """
     query = """
-    MATCH (:CloudanixWorkspace{id: $workspace_id})-[:OWNER]->(:GCPOrganization{id: $organization_id})
-        -[:OWNER]->(p:GCPProject)
+    MATCH (:CloudanixWorkspace{id: $workspace_id})-[:OWNER]->(org:GCPOrganization)-[:OWNER]->(p:GCPProject)
+    // The workspace is linked to every organization its credentials see, a partner's included. So outside the
+    // syncing organization, only projects this workspace syncs are the customer's own.
+    WHERE org.id = $organization_id OR $workspace_id IN coalesce(p.workspace_ids, [])
     RETURN DISTINCT p.id AS id
     """
     rows = neo4j_session.execute_read(
