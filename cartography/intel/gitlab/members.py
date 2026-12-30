@@ -4,6 +4,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Tuple
 from urllib.parse import quote
 
 import neo4j
@@ -11,7 +12,7 @@ import neo4j
 from cartography.intel.gitlab.common import get_console_link
 from cartography.intel.gitlab.common import get_node_id
 from cartography.intel.gitlab.common import get_web_base_url
-from cartography.intel.gitlab.pagination import paginate_request
+from cartography.intel.gitlab.pagination import paginate_request_checked
 from cartography.util import run_cleanup_job
 from cartography.util import timeit
 
@@ -19,16 +20,17 @@ logger = logging.getLogger(__name__)
 
 
 @timeit
-def get_group_members(hosted_domain: str, access_token: str, group_id: int):
+def get_group_members(hosted_domain: str, access_token: str, group_id: int) -> Tuple[List[Dict], bool]:
     """
+    Return the members and whether every page was read.
+
     As per the rest api docs: https://docs.gitlab.com/api/members.html
     Pagination: https://docs.gitlab.com/api/rest/#pagination
     """
     url_encoded_group_id = quote(str(group_id), safe="")
     url = f"{hosted_domain}/api/v4/groups/{url_encoded_group_id}/members?per_page=100"
-    members = paginate_request(url, access_token)
 
-    return members
+    return paginate_request_checked(url, access_token)
 
 
 def transform_members(members: List[Dict], hosted_domain: Optional[str]) -> List[Dict]:
@@ -132,12 +134,19 @@ def sync(
 
     logger.info("Syncing Members for Gitlab Group '%s', at %s.", group_name, tic)
 
-    group_members = transform_members(get_group_members(hosted_domain, access_token, group_id), hosted_domain)
+    members, list_complete = get_group_members(hosted_domain, access_token, group_id)
+    group_members = transform_members(members, hosted_domain)
 
     load_members_data(
         neo4j_session, group_members, common_job_parameters, common_job_parameters["GITLAB_GROUP_NODE_ID"],
     )
-    cleanup(neo4j_session, common_job_parameters)
+    if list_complete:
+        cleanup(neo4j_session, common_job_parameters)
+    else:
+        logger.warning(
+            "GitLab member list failed for group '%s'; skipping cleanup so current members stay in the graph.",
+            group_name,
+        )
 
     toc = time.perf_counter()
     logger.info(f"Time to process Members for Gitlab Group '{group_name}': {toc - tic:0.4f} seconds")

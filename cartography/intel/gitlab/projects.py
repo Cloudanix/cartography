@@ -15,6 +15,7 @@ from cartography.intel.gitlab.common import get_console_link
 from cartography.intel.gitlab.common import get_node_id
 from cartography.intel.gitlab.common import get_web_base_url
 from cartography.intel.gitlab.pagination import paginate_request
+from cartography.intel.gitlab.pagination import paginate_request_checked
 from cartography.util import make_requests_url
 from cartography.util import normalize_datetime
 from cartography.util import run_cleanup_job
@@ -28,12 +29,13 @@ def get_group_projects(hosted_domain: str, access_token: str, group_id: int):
     """
     As per the rest api docs: https://docs.gitlab.com/api/groups/#list-projects
     Pagination: https://docs.gitlab.com/api/rest/#pagination
+
+    :return: the projects, and whether every page was read.
     """
     url_encoded_group_id = quote(str(group_id), safe="")
     url = f"{hosted_domain}/api/v4/groups/{url_encoded_group_id}/projects?include_subgroups=true&per_page=100"
-    projects = paginate_request(url, access_token)
 
-    return projects
+    return paginate_request_checked(url, access_token)
 
 
 @timeit
@@ -285,7 +287,7 @@ def sync(
 
     logger.info("Syncing Projects for Gitlab Group '%s', at %s.", group_name, tic)
 
-    group_projects = get_group_projects(hosted_domain, access_token, group_id)
+    group_projects, list_complete = get_group_projects(hosted_domain, access_token, group_id)
 
     for project in group_projects:
         project_languages = get_project_languages(
@@ -314,7 +316,13 @@ def sync(
         )
         load_branches_data(neo4j_session, transformed_branches, common_job_parameters, group_node_id)
 
-    cleanup(neo4j_session, common_job_parameters)
+    if list_complete:
+        cleanup(neo4j_session, common_job_parameters)
+    else:
+        logger.warning(
+            "GitLab project list failed for group '%s'; skipping cleanup so live projects stay in the graph.",
+            group_name,
+        )
 
     toc = time.perf_counter()
     logger.info(

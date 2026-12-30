@@ -3,6 +3,7 @@ import time
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Tuple
 
 import neo4j
 import requests
@@ -19,17 +20,26 @@ bitbucket_linker = BitbucketUniqueId()
 
 
 @timeit
-def get_workspace_members(access_token: str, workspace: str) -> List[Dict]:
+def get_workspace_members(access_token: str, workspace: str) -> Tuple[List[Dict], bool]:
+    """
+    Return the members and whether every page was read.
+    """
     url = f"https://api.bitbucket.org/2.0/workspaces/{workspace}/members?pagelen=100"
+    members: List[Dict] = []
 
-    response = make_requests_url(url, access_token)
-    members = response.get('values', [])
-
-    while 'next' in response:
-        response = make_requests_url(response.get('next'), access_token)
+    while url:
+        response, status = make_requests_url(url, access_token, return_status=True)
+        if status != 200:
+            logger.warning(
+                "bitbucket member page failed after %s members were read: HTTP %s",
+                len(members),
+                status,
+            )
+            return members, False
         members.extend(response.get('values', []))
+        url = response.get('next')
 
-    return members
+    return members, True
 
 
 def transform_members(workspace_members: List[Dict], workspace: str) -> List[Dict]:
@@ -115,10 +125,16 @@ def sync(
     tic = time.perf_counter()
     logger.info("BEGIN Syncing Bitbucket Members", extra={"workspace": common_job_parameters["WORKSPACE_ID"], "slug": workspace_name, "start": tic})
 
-    workspace_members = get_workspace_members(bitbucket_access_token, workspace_name)
+    workspace_members, list_complete = get_workspace_members(bitbucket_access_token, workspace_name)
     workspace_members = transform_members(workspace_members, workspace_name)
     load_members_data(neo4j_session, workspace_members, common_job_parameters)
-    cleanup(neo4j_session, common_job_parameters)
+    if list_complete:
+        cleanup(neo4j_session, common_job_parameters)
+    else:
+        logger.warning(
+            "Bitbucket member list failed for workspace '%s'; skipping cleanup so current members stay in the graph.",
+            workspace_name,
+        )
 
     toc = time.perf_counter()
     logger.info("END Syncing Bitbucket Members", extra={"workspace": common_job_parameters["WORKSPACE_ID"], "slug": workspace_name, "end": toc, "duration": f"{toc - tic:0.4f}"})

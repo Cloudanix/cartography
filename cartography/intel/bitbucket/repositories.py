@@ -188,6 +188,54 @@ def transform_branches(
     return transformed_branches
 
 
+def load_repository_projects(
+    neo4j_session: neo4j.Session, repos_data: List[Dict], workspace_name: str, common_job_parameters: Dict,
+) -> None:
+    """
+    Create any project a repository names that the project sync did not load. A repository is reachable only through
+    its project, so a failed or partial project list would otherwise hide it. A project that already exists keeps the
+    values the project sync wrote.
+    """
+    projects: Dict[str, Dict] = {}
+    for repo in repos_data:
+        project = repo["project"]
+        key = project["key"]
+        data = {"workspace": workspace_name, "project": cleanse_string(key)}
+        projects[project["uuid"]] = {
+            "uuid": project["uuid"],
+            "workspace_uuid": repo["workspace"]["uuid"],
+            "key": key,
+            "name": project.get("name"),
+            "unique_id": bitbucket_linker.get_unique_id(service="bitbucket", data=data, resource_type="project"),
+            "consolelink": get_console_link("project", workspace=workspace_name, project_key=key),
+        }
+
+    ingest_projects = """
+        UNWIND $DictList AS project
+        MATCH (:CloudanixWorkspace{id: $WORKSPACE_ID})-[:OWNER]->(work:BitbucketWorkspace{id: project.workspace_uuid})
+        MERGE (pro:BitbucketProject{id: project.uuid})
+        ON CREATE SET pro.firstseen = timestamp(),
+        pro.key = project.key,
+        pro.slug = project.key,
+        pro.name = project.name,
+        pro.unique_id = project.unique_id,
+        pro.consolelink = project.consolelink
+        SET pro.lastupdated = $UpdateTag
+
+        MERGE (work)-[o:RESOURCE]->(pro)
+        ON CREATE SET o.firstseen = timestamp()
+        SET o.lastupdated = $UpdateTag
+    """
+
+    load_graph_data(
+        neo4j_session,
+        ingest_projects,
+        list(projects.values()),
+        UpdateTag=common_job_parameters["UPDATE_TAG"],
+        WORKSPACE_ID=common_job_parameters["WORKSPACE_ID"],
+    )
+
+
 def load_repositories_data(session: neo4j.Session, repos_data: List[Dict], common_job_parameters: Dict) -> None:
     session.execute_write(_load_repositories_data, repos_data, common_job_parameters)
 
@@ -371,6 +419,7 @@ def sync(
     transformed_data = transform_repos(workspace_repos, workspace_name)
 
     # Load repositories
+    load_repository_projects(neo4j_session, transformed_data["repos"], workspace_name, common_job_parameters)
     load_repositories_data(neo4j_session, transformed_data["repos"], common_job_parameters)
 
     # Sync branches for each repository
