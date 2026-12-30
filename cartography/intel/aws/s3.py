@@ -200,11 +200,14 @@ def get_versioning(bucket: Dict, client: botocore.client.BaseClient) -> Optional
 def get_public_access_block(bucket: Dict, client: botocore.client.BaseClient) -> Optional[Dict]:
     """
     Gets the S3 bucket public access block configuration.
+    Returns {} when the bucket has none set, and None when it cannot be read (unknown).
     """
     public_access_block = None
     try:
         public_access_block = client.get_public_access_block(Bucket=bucket["Name"])
     except ClientError as e:
+        if e.response.get("Error", {}).get("Code") == "NoSuchPublicAccessBlockConfiguration":
+            return {}
         if _is_common_exception(e, bucket):
             pass
         else:
@@ -889,16 +892,18 @@ def parse_public_access_block(bucket: str, public_access_block: Optional[Dict]) 
     #         'RestrictPublicBuckets': True|False
     #     }
     # }
-    # No configuration (deleted, or unreadable) still yields a row: loading its nulls clears flags
-    # from an earlier sync, which would otherwise keep hiding a now-public bucket.
-    pab = (public_access_block or {}).get("PublicAccessBlockConfiguration", {})
-    return {
-        "bucket": bucket,
-        "block_public_acls": pab.get("BlockPublicAcls"),
-        "ignore_public_acls": pab.get("IgnorePublicAcls"),
-        "block_public_policy": pab.get("BlockPublicPolicy"),
-        "restrict_public_buckets": pab.get("RestrictPublicBuckets"),
+    # A setting that is not set is False. An unreadable configuration still yields a row: loading its nulls
+    # clears flags from an earlier sync, which would otherwise keep hiding a now-public bucket.
+    settings = {
+        "block_public_acls": "BlockPublicAcls",
+        "ignore_public_acls": "IgnorePublicAcls",
+        "block_public_policy": "BlockPublicPolicy",
+        "restrict_public_buckets": "RestrictPublicBuckets",
     }
+    if public_access_block is None:
+        return {"bucket": bucket, **dict.fromkeys(settings)}
+    pab = public_access_block.get("PublicAccessBlockConfiguration", {})
+    return {"bucket": bucket, **{prop: bool(pab.get(key, False)) for prop, key in settings.items()}}
 
 
 @timeit
