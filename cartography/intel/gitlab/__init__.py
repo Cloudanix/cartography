@@ -227,7 +227,9 @@ def start_gitlab_ingestion(neo4j_session: neo4j.Session, config: Config) -> None
         # )
         # logger.debug(f"Fetched namespace info with group id: {namespace_info}")
 
-        if namespace_info:
+        # Only decorate a group that was actually read. Adding plan details to an empty dict makes it look like a
+        # group, and the group cleanup then deletes the real group node with all its projects behind it.
+        if group_info and namespace_info:
             group_info["plan"] = namespace_info.get("plan")
             group_info["trial"] = namespace_info.get("trial")  # bool
             group_info["projects_count"] = namespace_info.get("projects_count")

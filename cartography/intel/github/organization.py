@@ -134,8 +134,15 @@ def sync(
             'organization', base_url=web_base_url, owner=org_data.get('login'),
         )
         load_organization(neo4j_session, org_data, common_job_parameters)
+        cleanup(neo4j_session, common_job_parameters)
+    else:
+        # GraphQL reports errors such as a rate limit with HTTP 200 and no organization. Cleaning up then deletes
+        # the org node, and every repository becomes unreachable from the workspace.
+        logger.warning(
+            "GitHub organization '%s' was not read; skipping cleanup so the organization stays in the graph.",
+            github_org,
+        )
 
-    cleanup(neo4j_session, common_job_parameters)
     logger.info(
         json.dumps({
             "event": "github_service_timing",

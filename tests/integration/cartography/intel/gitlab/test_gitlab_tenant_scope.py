@@ -62,12 +62,12 @@ def two_gitlab_instances(neo4j_session, monkeypatch):
     # The same group path, project id, project path and username on gitlab.com and on a self-managed instance,
     # onboarded by two workspaces. Paths, usernames and project ids are unique only within one instance.
     recent = datetime.now(timezone.utc).isoformat()
-    monkeypatch.setattr(projects, 'get_group_projects', lambda *_: [_project(PROJECT_ID, 'api')])
+    monkeypatch.setattr(projects, 'get_group_projects', lambda *_: ([_project(PROJECT_ID, 'api')], True))
     monkeypatch.setattr(projects, 'get_project_languages', lambda *_: {'Python': 100.0})
     monkeypatch.setattr(
         projects, 'get_project_branches', lambda *_: [{'name': 'main', 'commit': {'committed_date': recent}}],
     )
-    monkeypatch.setattr(members, 'get_group_members', lambda *_: [{'id': 7, 'username': 'alice', 'name': 'A'}])
+    monkeypatch.setattr(members, 'get_group_members', lambda *_: ([{'id': 7, 'username': 'alice', 'name': 'A'}], True))
     for workspace_id, hosted_domain in (SAAS, SELF_MANAGED):
         neo4j_session.run('MERGE (:CloudanixWorkspace{id: $id})', id=workspace_id)
         params = {

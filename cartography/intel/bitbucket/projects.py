@@ -3,6 +3,7 @@ import time
 from typing import Any
 from typing import Dict
 from typing import List
+from typing import Tuple
 
 import neo4j
 from clouduniqueid.clouds.bitbucket import BitbucketUniqueId
@@ -18,17 +19,26 @@ bitbucket_linker = BitbucketUniqueId()
 
 
 @timeit
-def get_projects(access_token: str, workspace: str) -> List[Dict]:
+def get_projects(access_token: str, workspace: str) -> Tuple[List[Dict], bool]:
+    """
+    Return the projects and whether every page was read.
+    """
     url = f"https://api.bitbucket.org/2.0/workspaces/{workspace}/projects?pagelen=100"
+    projects: List[Dict] = []
 
-    response = make_requests_url(url, access_token)
-    projects = response.get('values', [])
-
-    while 'next' in response:
-        response = make_requests_url(response.get('next'), access_token)
+    while url:
+        response, status = make_requests_url(url, access_token, return_status=True)
+        if status != 200:
+            logger.warning(
+                "bitbucket project page failed after %s projects were read: HTTP %s",
+                len(projects),
+                status,
+            )
+            return projects, False
         projects.extend(response.get('values', []))
+        url = response.get('next')
 
-    return projects
+    return projects, True
 
 
 def transform_projects(workspace_projects: List[Dict], workspace: str) -> List[Dict]:
@@ -106,10 +116,17 @@ def sync(
     tic = time.perf_counter()
     logger.info("BEGIN Syncing Bitbucket Projects", extra={"workspace": common_job_parameters["WORKSPACE_ID"], "slug": workspace_name, "start": tic})
 
-    workspace_projects = get_projects(bitbucket_access_token, workspace_name)
+    workspace_projects, list_complete = get_projects(bitbucket_access_token, workspace_name)
     workspace_projects = transform_projects(workspace_projects, workspace_name)
     load_projects_data(neo4j_session, workspace_projects, common_job_parameters)
-    cleanup(neo4j_session, common_job_parameters)
+    # A repository is linked to the workspace through its project, so deleting a project hides its repositories.
+    if list_complete:
+        cleanup(neo4j_session, common_job_parameters)
+    else:
+        logger.warning(
+            "Bitbucket project list failed for workspace '%s'; skipping cleanup so live projects stay in the graph.",
+            workspace_name,
+        )
 
     toc = time.perf_counter()
     logger.info("END Syncing Bitbucket Projects", extra={"workspace": common_job_parameters["WORKSPACE_ID"], "slug": workspace_name, "end": toc, "duration": f"{toc - tic:0.4f}"})
