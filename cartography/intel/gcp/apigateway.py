@@ -59,15 +59,15 @@ def get_apigateway_locations(apigateway: Resource, project_id: str, common_job_p
 
 @timeit
 def transform_locations(locations: List[Dict], project_id: str) -> List[Dict]:
-    locations = []
+    transformed: List[Dict] = []
     for location in locations:
         location['project_id'] = project_id
         location['id'] = location['locationId']
         location['consolelink'] = gcp_console_link.get_console_link(project_id=project_id, resource_name='apigateway_home')
         location['location_name'] = location.get('name').split('/')[-1]
-        locations.append(location)
+        transformed.append(location)
 
-    return locations
+    return transformed
 
 
 @timeit

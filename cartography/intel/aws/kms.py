@@ -27,8 +27,12 @@ aws_console_link = AWSLinker()
 
 
 def filter_live_kms_keys(keys: List[Dict]) -> List[Dict]:
-    """Drop keys pending deletion; keep Enabled/Disabled (still security-relevant)."""
-    return [key for key in keys if key.get('KeyState') != 'PendingDeletion']
+    """Keep every described key, including PendingDeletion.
+
+    The audit scanner still reports keys scheduled for deletion. Dropping them here made inventory
+    inactivate those assets, and the next KMS scan switched them back on.
+    """
+    return list(keys)
 
 
 @timeit

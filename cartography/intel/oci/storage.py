@@ -357,7 +357,7 @@ def get_block_volume_list_data(
             "Could not retrieve block volumes for compartment '%s': %s",
             compartment_id, e.message,
         )
-        return {'Volumes': []}
+        raise
 
 
 def transform_block_volumes(
@@ -499,7 +499,7 @@ def get_availability_domains(
     short-circuit gracefully.
     """
     if not identity_client:
-        return []
+        raise RuntimeError(f"No OCI identity client to list availability domains for compartment '{compartment_id}'")
     try:
         response = identity_client.list_availability_domains(compartment_id=compartment_id)
         return [ad.name for ad in (response.data or []) if getattr(ad, "name", None)]
@@ -508,7 +508,7 @@ def get_availability_domains(
             "Could not list availability domains for compartment '%s': %s",
             compartment_id, e.message,
         )
-        return []
+        raise
 
 
 def get_boot_volume_list_data(
@@ -532,7 +532,7 @@ def get_boot_volume_list_data(
             "Could not retrieve boot volumes for compartment '%s', AD '%s': %s",
             compartment_id, availability_domain, e.message,
         )
-        return {'BootVolumes': []}
+        raise
 
 
 def transform_boot_volumes(
@@ -1221,6 +1221,9 @@ def sync(
 ) -> None:
     compartment_id = common_job_parameters.get("OCI_COMPARTMENT_ID", tenancy_id)
     logger.info("Syncing OCI Storage for compartment '%s'.", compartment_id)
+    # Cleanup deletes every node this compartment did not stamp this run. A swallowed list failure used to
+    # look like "no volumes", so cleanup removed live block volumes and inventory then inactivated the assets.
+    sync_failed = False
 
     if not regions:
         regions = [storage_clients.blockstorage.base_client.region or ""]
@@ -1248,7 +1251,12 @@ def sync(
             except Exception:  # pragma: no cover
                 pass
 
-        availability_domains = get_availability_domains(identity_client, compartment_id)
+        try:
+            availability_domains = get_availability_domains(identity_client, compartment_id)
+        except Exception as e:
+            sync_failed = True
+            availability_domains = []
+            logger.error("Error listing OCI availability domains: %s", e, exc_info=True)
 
         # Object Storage
         try:
@@ -1258,6 +1266,7 @@ def sync(
                 common_job_parameters,
             )
         except Exception as e:
+            sync_failed = True
             logger.error("Error syncing OCI Object Storage buckets: %s", e, exc_info=True)
 
         # Block Volumes
@@ -1267,6 +1276,7 @@ def sync(
                 tenancy_id, compartment_id, region, oci_update_tag,
             )
         except Exception as e:
+            sync_failed = True
             logger.error("Error syncing OCI block volumes: %s", e, exc_info=True)
 
         # Boot Volumes
@@ -1277,6 +1287,7 @@ def sync(
                 region, oci_update_tag,
             )
         except Exception as e:
+            sync_failed = True
             logger.error("Error syncing OCI boot volumes: %s", e, exc_info=True)
 
         # Volume Backups (block + boot)
@@ -1287,6 +1298,7 @@ def sync(
                 common_job_parameters,
             )
         except Exception as e:
+            sync_failed = True
             logger.error("Error syncing OCI volume backups: %s", e, exc_info=True)
 
         # File Storage
@@ -1298,6 +1310,13 @@ def sync(
                 common_job_parameters,
             )
         except Exception as e:
+            sync_failed = True
             logger.error("Error syncing OCI File Storage: %s", e, exc_info=True)
 
+    if sync_failed:
+        logger.error(
+            "Skipping OCI storage cleanup for compartment '%s' because a storage sync failed.",
+            compartment_id,
+        )
+        return
     cleanup(neo4j_session, common_job_parameters)

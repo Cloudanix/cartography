@@ -30,6 +30,10 @@ TRAINING_JOB_WINDOW_DAYS = 30
 TRAINING_JOB_ACTIVE_STATUSES = ('InProgress', 'Stopping')
 # Hard bound per region: at most 11 list calls (100 per page) and 1000 nodes, whatever the account's history.
 MAX_TRAINING_JOBS_PER_REGION = 1000
+# Processing jobs share the scanner's sagemaker-job type with training jobs, and the same history bounds.
+PROCESSING_JOB_WINDOW_DAYS = TRAINING_JOB_WINDOW_DAYS
+PROCESSING_JOB_ACTIVE_STATUSES = TRAINING_JOB_ACTIVE_STATUSES
+MAX_PROCESSING_JOBS_PER_REGION = MAX_TRAINING_JOBS_PER_REGION
 # Models pile up (pipelines create one per run and nothing deletes them) but are not history: an old model can back a
 # live endpoint, so there is no time window, only this cap on the newest models.
 MAX_MODELS_PER_REGION = 1000
@@ -322,6 +326,86 @@ def _load_training_jobs_tx(
     tx.run(
         ingest_training_jobs,
         training_jobs=training_jobs,
+        AWS_ACCOUNT_ID=current_aws_account_id,
+        aws_update_tag=aws_update_tag,
+    )
+
+
+@timeit
+def get_processing_jobs_list(
+    boto3_session: boto3.session.Session, current_aws_account_id: str, region: str,
+) -> List[Dict]:
+    """
+    Running jobs whatever their age, plus every job created in the last PROCESSING_JOB_WINDOW_DAYS, newest first
+    and capped per region. The audit scanner reports these under aws-machinelearning-sagemaker-job.
+    """
+    processing_jobs: Dict[str, Dict] = {}
+    try:
+        client = get_boto3_client(boto3_session, "sagemaker", region)
+
+        window_start = datetime.now(timezone.utc) - timedelta(days=PROCESSING_JOB_WINDOW_DAYS)
+        queries: List[Dict[str, Any]] = [{'StatusEquals': status} for status in PROCESSING_JOB_ACTIVE_STATUSES]
+        queries.append({'CreationTimeAfter': window_start})
+        for query in queries:
+            for job in list_up_to(
+                client, "list_processing_jobs", "ProcessingJobSummaries", MAX_PROCESSING_JOBS_PER_REGION + 1,
+                LIST_PAGE_SIZE, SortBy='CreationTime', SortOrder='Descending', **query,
+            ):
+                processing_jobs.setdefault(job['ProcessingJobArn'], job)
+
+        for processing_job in processing_jobs.values():
+            processing_job["region"] = region
+            processing_job["consolelink"] = aws_console_link.get_console_link(arn=processing_job['ProcessingJobArn'])
+
+    except Exception as e:
+        logger.warning(
+            f"Could not list sagemaker processing jobs. skipping. - {e}",
+        )
+    return cap_with_warning(
+        list(processing_jobs.values()), MAX_PROCESSING_JOBS_PER_REGION, "SageMaker processing jobs",
+        current_aws_account_id, region,
+    )
+
+
+@timeit
+def load_processing_jobs(
+    neo4j_session: neo4j.Session,
+    processing_jobs: List[Dict],
+    current_aws_account_id: str,
+    aws_update_tag: int,
+) -> None:
+    neo4j_session.execute_write(_load_processing_jobs_tx, processing_jobs, current_aws_account_id, aws_update_tag)
+
+
+@timeit
+def _load_processing_jobs_tx(
+    tx: neo4j.Transaction,
+    processing_jobs: List[Dict],
+    current_aws_account_id: str,
+    aws_update_tag: int,
+) -> None:
+    ingest_processing_jobs = """
+    UNWIND $processing_jobs AS job
+    MERGE (i:AWSSagemakerProcessingJob{arn:job.ProcessingJobArn})
+    ON CREATE SET i.firstseen = timestamp(),
+    i.arn = job.ProcessingJobArn,
+    i.creationtime = job.CreationTime
+    SET i.lastmodifiedtime = job.LastModifiedTime,
+    i.name = job.ProcessingJobName,
+    i.status = job.ProcessingJobStatus,
+    i.lastupdated =$aws_update_tag,
+    i.region = job.region,
+    i.consolelink = job.consolelink
+    WITH i
+    MATCH (aa:AWSAccount{id: $AWS_ACCOUNT_ID})
+    MERGE (aa)-[r:RESOURCE]->(i)
+    ON CREATE SET r.firstseen = timestamp()
+    SET r.lastupdated = $aws_update_tag
+    """
+
+    tx.run(
+        ingest_processing_jobs,
+        processing_jobs=processing_jobs,
         AWS_ACCOUNT_ID=current_aws_account_id,
         aws_update_tag=aws_update_tag,
     )
@@ -1476,6 +1560,14 @@ def sync_sagemaker(
     logger.info(f"Total training jobs: {len(training_jobs_list)}")
 
     load_training_jobs(neo4j_session, training_jobs_list, current_aws_account_id, aws_update_tag)
+
+    processing_jobs_list = []
+    for region in regions:
+        processing_jobs_list.extend(get_processing_jobs_list(boto3_session, current_aws_account_id, region))
+
+    logger.info(f"Total processing jobs: {len(processing_jobs_list)}")
+
+    load_processing_jobs(neo4j_session, processing_jobs_list, current_aws_account_id, aws_update_tag)
 
     domains_list = []
     for region in regions:

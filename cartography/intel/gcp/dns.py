@@ -40,7 +40,7 @@ def get_dns_zones(dns: Resource, project_id: str, common_job_parameters) -> List
         while request is not None:
             response = request.execute()
             if 'managedZones' in response:
-                zones.extend(response.get('managedZone', []))
+                zones.extend(response.get('managedZones', []))
             request = dns.managedZones().list_next(previous_request=request, previous_response=response)
 
         return zones

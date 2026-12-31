@@ -181,8 +181,7 @@ def test_config_console_arns(region, partition, prefix):
 @pytest.mark.parametrize('region, partition, prefix', CASES)
 def test_cloudwatch_arns(region, partition, prefix):
     flowlogs = cloudwatch.transform_flow_logs([{'FlowLogId': 'fl-1'}], ACCOUNT, region, **_kw(partition))
-    # 'vcp-flow-log' is the existing (misspelt) id format; only the partition is in scope here.
-    assert flowlogs[0]['arn'] == f'{prefix}ec2:{region}:{ACCOUNT}:vcp-flow-log/fl-1'
+    assert flowlogs[0]['arn'] == f'{prefix}ec2:{region}:{ACCOUNT}:vpc-flow-log/fl-1'
 
     metrics = cloudwatch.transform_metrics([{'MetricName': 'm1'}], ACCOUNT, region, **_kw(partition))
     assert metrics[0]['arn'] == f'{prefix}cloudwatch:{region}:{ACCOUNT}:metrics/m1'

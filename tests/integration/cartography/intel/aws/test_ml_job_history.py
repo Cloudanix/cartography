@@ -58,6 +58,23 @@ def test_sagemaker_sync_removes_training_jobs_that_fell_out_of_the_window(neo4j_
     assert _names(neo4j_session, 'AWSSagemakerTrainingJob') == {'mlh-yesterday'}
 
 
+def test_sagemaker_sync_loads_processing_jobs(neo4j_session):
+    create_test_org_account(neo4j_session, 'ws-mlh', 'o-mlh', ACCOUNT_ID)
+    arn = f'arn:aws:sagemaker:{REGION}:{ACCOUNT_ID}:processing-job/'
+    session = _boto3_session({
+        'list_processing_jobs': [{
+            'ProcessingJobSummaries': [{'ProcessingJobArn': arn + 'prep', 'ProcessingJobName': 'prep'}],
+        }],
+    })
+
+    cartography.intel.aws.sagemaker.sync(
+        neo4j_session, session, [REGION], ACCOUNT_ID, UPDATE_TAG,
+        exposure_job_parameters('ws-mlh', 'o-mlh', ACCOUNT_ID, UPDATE_TAG),
+    )
+
+    assert _names(neo4j_session, 'AWSSagemakerProcessingJob') == {'prep'}
+
+
 def test_bedrock_sync_removes_customisation_jobs_that_fell_out_of_the_window(neo4j_session):
     create_test_org_account(neo4j_session, 'ws-mlh', 'o-mlh', ACCOUNT_ID)
     arn = f'arn:aws:bedrock:{REGION}:{ACCOUNT_ID}:model-customization-job/'

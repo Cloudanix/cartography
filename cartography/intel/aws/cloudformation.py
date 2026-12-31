@@ -9,7 +9,6 @@ from botocore.exceptions import ClientError
 from cloudconsolelink.clouds.aws import AWSLinker
 
 from cartography.intel.aws.ec2.util import get_botocore_config
-from cartography.util import aws_handle_regions
 from cartography.util import log_aws_error
 from cartography.util import run_cleanup_job
 from cartography.util import timeit
@@ -19,7 +18,6 @@ aws_console_link = AWSLinker()
 
 
 @timeit
-@aws_handle_regions
 def get_cloudformation_stack(boto3_session: boto3.session.Session, region: str) -> List[Dict]:
     stacks = []
     try:
@@ -34,7 +32,7 @@ def get_cloudformation_stack(boto3_session: boto3.session.Session, region: str) 
 
     except ClientError as e:
         log_aws_error(logger, f'Failed to call cloudformation describe_stacks: {region} - {e}', e)
-        return stacks
+        raise
 
 
 @timeit
@@ -105,10 +103,15 @@ def sync(
     logger.info("Syncing Cloudformation for account '%s', at %s.", current_aws_account_id, tic)
 
     stacks = []
+    list_failed = False
     for region in regions:
         logger.info("Syncing Cloudformation for region '%s' in account '%s'.", region, current_aws_account_id)
 
-        sts = get_cloudformation_stack(boto3_session, region)
+        try:
+            sts = get_cloudformation_stack(boto3_session, region)
+        except ClientError:
+            list_failed = True
+            continue
 
         stacks.extend(transform_stack(sts, region))
 
@@ -116,6 +119,12 @@ def sync(
 
     load_cloudformation_stack(neo4j_session, stacks, current_aws_account_id, update_tag)
 
+    if list_failed:
+        logger.error(
+            "Skipping CloudFormation cleanup for account '%s' because a stack list failed.",
+            current_aws_account_id,
+        )
+        return
     cleanup_cloudformation_stack(neo4j_session, common_job_parameters)
 
     toc = time.perf_counter()

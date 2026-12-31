@@ -10,6 +10,7 @@ from cloudconsolelink.clouds.gcp import GCPLinker
 from googleapiclient.discovery import HttpError
 from googleapiclient.discovery import Resource
 
+from . import crm
 from . import label
 from cartography.client.core.tx import load_graph_data
 from cartography.client.core.tx import read_list_of_dicts_tx
@@ -387,32 +388,67 @@ def get_predefined_roles(iam: Resource, project_id: str) -> List[Dict]:
 
 
 @timeit
-def get_organization_custom_roles(iam: Resource, crm_v1: Resource, project_id: str) -> List[Dict]:
+def _organization_parent(organization_id: str) -> str:
+    if organization_id.startswith('organizations/'):
+        return organization_id
+    return f'organizations/{organization_id}'
+
+
+@timeit
+def get_organization_custom_roles(iam: Resource, organization_id: str) -> List[Dict]:
+    """List organization custom roles for every project, including projects nested under folders.
+
+    Folder-nested projects used to skip this list, so inventory never returned those roles and the IAM
+    scan kept switching the same assets back on.
+    """
     roles: List[Dict] = []
+    parent = _organization_parent(organization_id)
     try:
-        req = crm_v1.projects().get(projectId=project_id)
-        res_project = req.execute()
-        if res_project.get('parent', {}).get('type', '') == 'organization':
-            req = iam.organizations().roles().list(
-                parent=f"organizations/{res_project.get('parent', {}).get('id')}", view="FULL",
-            )
-            while req is not None:
-                res = req.execute()
-                page = res.get('roles', [])
-                roles.extend(page)
-                req = iam.organizations().roles().list_next(previous_request=req, previous_response=res)
+        req = iam.organizations().roles().list(parent=parent, view="FULL")
+        while req is not None:
+            res = req.execute()
+            page = res.get('roles', [])
+            roles.extend(page)
+            req = iam.organizations().roles().list_next(previous_request=req, previous_response=res)
         return roles
     except HttpError as e:
         err = json.loads(e.content.decode('utf-8'))['error']
         if err['status'] == 'PERMISSION_DENIED':
             logger.warning(
                 (
-                    "Could not retrieve organization custom roles on project %s due to permissions issue. Code: %s, Message: %s"
-                ), project_id, err['code'], err['message'],
+                    "Could not retrieve organization custom roles on %s due to permissions issue. Code: %s, Message: %s"
+                ), parent, err['code'], err['message'],
             )
             return roles
         else:
             raise
+
+
+@timeit
+def get_folder_custom_roles(iam: Resource, crm_v2: Resource) -> List[Dict]:
+    """List custom roles defined on folders the credentials can see."""
+    roles: List[Dict] = []
+    for folder in crm.get_gcp_folders(crm_v2):
+        parent = folder.get('name')
+        if not parent:
+            continue
+        try:
+            req = iam.folders().roles().list(parent=parent, view="FULL")
+            while req is not None:
+                res = req.execute()
+                roles.extend(res.get('roles', []))
+                req = iam.folders().roles().list_next(previous_request=req, previous_response=res)
+        except HttpError as e:
+            err = json.loads(e.content.decode('utf-8'))['error']
+            if err['status'] == 'PERMISSION_DENIED':
+                logger.warning(
+                    (
+                        "Could not retrieve folder custom roles on %s due to permissions issue. Code: %s, Message: %s"
+                    ), parent, err['code'], err['message'],
+                )
+                continue
+            raise
+    return roles
 
 
 @timeit
@@ -453,6 +489,8 @@ def transform_roles(roles_list: List[Dict], project_id: str, type: str, common_j
             del role['is_sso']
         if role['name'].startswith('organizations/'):
             role['parent'] = ['organization']
+        if role['name'].startswith('folders/'):
+            role['parent'] = ['folder']
         role['consolelink'] = gcp_console_link.get_console_link(
             resource_name='iam_role', project_id=project_id, role_id=role['name'],
         )
@@ -467,6 +505,9 @@ def get_role_id(role_name: str, project_id: str, common_job_parameters: Dict) ->
         return role_name
 
     elif role_name.startswith('projects/'):
+        return role_name
+
+    elif role_name.startswith('folders/'):
         return role_name
 
     elif role_name.startswith('roles/'):
@@ -635,7 +676,8 @@ def transform_api_keys(apikeys: List, project_id: str) -> List[Dict]:
 
     for key in apikeys:
         key['consolelink'] = gcp_console_link.get_console_link(project_id=project_id, api_key_id=key['uid'], resource_name='api_key')
-        key['id'] = key['name']
+        # The API returns the project number in `name`; the audit scanner keys on the project id.
+        key['id'] = f"projects/{project_id}/locations/global/keys/{key['uid']}"
         key['managed_type'] = MANAGED_TYPE_CUSTOM
         list_keys.append(key)
 
@@ -655,7 +697,7 @@ def load_api_keys(
         apikey.firstseen = timestamp()
     SET
         apikey.lastupdated = $gcp_update_tag,
-        apikey.uniqueId = key.name,
+        apikey.uniqueId = key.id,
         apikey.consolelink = key.consolelink,
         apikey.region = key.region,
         apikey.updateTime = key.updateTime,
@@ -1552,15 +1594,18 @@ def sync(
 
     predefined_roles_list = get_predefined_roles(iam, project_id)
     project_custom_roles_list = get_project_custom_roles(iam, project_id)
-    organization_custom_roles_list = get_organization_custom_roles(iam, crm_v1, project_id)
+    organization_custom_roles_list = get_organization_custom_roles(iam, organization_id)
+    folder_custom_roles_list = get_folder_custom_roles(iam, crm_v2)
 
     predefined_roles_list = transform_roles(predefined_roles_list, project_id, 'predefined', common_job_parameters)
     project_custom_roles_list = transform_roles(project_custom_roles_list, project_id, 'custom', common_job_parameters)
     organization_custom_roles_list = transform_roles(organization_custom_roles_list, project_id, 'custom', common_job_parameters)
+    folder_custom_roles_list = transform_roles(folder_custom_roles_list, project_id, 'custom', common_job_parameters)
 
     load_project_roles(neo4j_session, project_custom_roles_list, project_id, gcp_update_tag)
     load_sso_roles(neo4j_session, predefined_roles_list, common_job_parameters["GCP_ORGANIZATION_ID"], gcp_update_tag)
     load_sso_roles(neo4j_session, organization_custom_roles_list, common_job_parameters["GCP_ORGANIZATION_ID"], gcp_update_tag)
+    load_sso_roles(neo4j_session, folder_custom_roles_list, common_job_parameters["GCP_ORGANIZATION_ID"], gcp_update_tag)
 
     cleanup_roles(neo4j_session, common_job_parameters)
     label.sync_labels(neo4j_session, project_custom_roles_list, gcp_update_tag, common_job_parameters, 'roles', 'GCPRole')

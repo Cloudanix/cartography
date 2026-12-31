@@ -191,7 +191,6 @@ def cleanup_event_rules(neo4j_session: neo4j.Session, common_job_parameters: Dic
 
 
 @timeit
-@aws_handle_regions
 def get_log_groups(boto3_session: boto3.session.Session, region):
     log_groups = []
     try:
@@ -205,9 +204,10 @@ def get_log_groups(boto3_session: boto3.session.Session, region):
     except ClientError as e:
         if e.response["Error"]["Code"] in ["NotFoundException"]:
             logger.debug(f"Failed to call CloudWatch Logs describe_log_groups: {region} - {e}")
+            return log_groups
 
-        else:
-            log_aws_error(logger, f"Failed to call CloudWatch Logs describe_log_groups: {region} - {e}", e)
+        log_aws_error(logger, f"Failed to call CloudWatch Logs describe_log_groups: {region} - {e}", e)
+        raise
 
     return log_groups
 
@@ -502,7 +502,7 @@ def _flow_log_console_link(flowlog: Dict, current_aws_account_id: str, region: s
     """
     Link to the console page of the VPC, subnet or ENI the flow log watches, or None for any other
     resource (transit gateway, attachment): cloudconsolelink has no page for those, and the synthetic
-    vcp-flow-log node id would only resolve to the EC2 service home.
+    vpc-flow-log node id would only resolve to the EC2 service home.
     """
     # Assumes the watched resource is in this account and the aws partition: DescribeFlowLogs does not
     # return the resource's owner. A shared VPC owned by another account, or GovCloud/China, will not open.
@@ -521,8 +521,9 @@ def transform_flow_logs(
 ) -> List[Dict]:
     flowlogs = []
     for flowlog in logs:
-        # "vcp" typo is the node id (MERGE key); kept so existing nodes and findings keep their identity.
-        flowlog["arn"] = f"arn:{partition}:ec2:{region}:{current_aws_account_id}:vcp-flow-log/{flowlog['FlowLogId']}"
+        # Real AWS ARN format, the same key the audit scanner reports. Nodes keyed by the old "vcp" typo
+        # are not refreshed and the flow log cleanup deletes them.
+        flowlog["arn"] = f"arn:{partition}:ec2:{region}:{current_aws_account_id}:vpc-flow-log/{flowlog['FlowLogId']}"
         flowlog["consolelink"] = _flow_log_console_link(flowlog, current_aws_account_id, region)
         flowlog["region"] = region
         flowlogs.append(flowlog)
@@ -599,6 +600,7 @@ def sync(
     flowlogs = []
     event_buses = []
     log_groups = []
+    log_groups_list_failed = False
     # metrics = []
     rules = []
     partition = get_partition_from_params(common_job_parameters)
@@ -611,7 +613,11 @@ def sync(
         flowlogs.extend(transform_flow_logs(flgs, current_aws_account_id, region, partition=partition))
         ebs = get_event_buses(boto3_session, region)
         event_buses.extend(transform_event_buses(ebs, region))
-        log_g = get_log_groups(boto3_session, region)
+        try:
+            log_g = get_log_groups(boto3_session, region)
+        except ClientError:
+            log_groups_list_failed = True
+            log_g = []
         log_groups.extend(transform_log_groups(boto3_session, log_g, region))
         # mets = get_metrics(boto3_session, region)
         # metrics.extend(transform_metrics(mets, current_aws_account_id, region))
@@ -642,7 +648,13 @@ def sync(
 
     load_log_groups(neo4j_session, log_groups, current_aws_account_id, update_tag)
 
-    cleanup_log_groups(neo4j_session, common_job_parameters)
+    if log_groups_list_failed:
+        logger.error(
+            "Skipping CloudWatch log group cleanup for account '%s' because a log group list failed.",
+            current_aws_account_id,
+        )
+    else:
+        cleanup_log_groups(neo4j_session, common_job_parameters)
 
     # load_metrics(neo4j_session, metrics, current_aws_account_id, update_tag)
 

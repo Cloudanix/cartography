@@ -11,8 +11,7 @@ ACCOUNT_ID = "000000000000"
 def test_flow_log_links_the_watched_vpc():
     logs = cloudwatch.transform_flow_logs([{"FlowLogId": "fl-1", "ResourceId": "vpc-1"}], ACCOUNT_ID, REGION)
 
-    # Node id keeps its historical "vcp" spelling so existing nodes are not recreated.
-    assert logs[0]["arn"] == f"arn:aws:ec2:{REGION}:{ACCOUNT_ID}:vcp-flow-log/fl-1"
+    assert logs[0]["arn"] == f"arn:aws:ec2:{REGION}:{ACCOUNT_ID}:vpc-flow-log/fl-1"
     assert logs[0]["consolelink"] == cloudwatch.aws_console_link.get_console_link(
         arn=f"arn:aws:ec2:{REGION}:{ACCOUNT_ID}:vpc/vpc-1",
     )
@@ -25,7 +24,7 @@ def test_flow_log_on_a_transit_gateway_gets_no_link():
         REGION,
     )
 
-    # No vcp-flow-log template exists, so a fallback would store the EC2 service home as the resource link.
+    # No vpc-flow-log template exists, so a fallback would store the EC2 service home as the resource link.
     assert [log["consolelink"] for log in logs] == [None, None]
 
 

@@ -27,7 +27,9 @@ def get_logging_metrics(logging: Resource, project_id: str) -> List[Dict]:
             if res.get('metrics'):
                 for metric in res['metrics']:
                     metric['region'] = 'global'
-                    metric['id'] = metric['name']
+                    # Globally unique and the same key the audit scanner reports. A bare name was shared
+                    # by every project with a metric of that name.
+                    metric['id'] = f"projects/{project_id}/metrics/{metric['name']}"
                     metric['metric_name'] = metric.get('name').split('/')[-1]
                     metric['consolelink'] = gcp_console_link.get_console_link(project_id=project_id, resource_name="cloud_logging_metric")
                     metrics.append(metric)

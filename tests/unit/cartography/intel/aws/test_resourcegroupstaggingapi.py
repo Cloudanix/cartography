@@ -108,6 +108,7 @@ def test_expanded_mappings_present():
         'sagemaker:domain': 'AWSSagemakerDomain',
         'sagemaker:cluster': 'AWSSagemakerCluster',
         'sagemaker:training-job': 'AWSSagemakerTrainingJob',
+        'sagemaker:processing-job': 'AWSSagemakerProcessingJob',
         'bedrock:agent': 'AWSBedrockAgent',
         'bedrock:custom-model': 'AWSBedrockCustomModel',
         'bedrock:guardrail': 'AWSBedrockGuardRail',
