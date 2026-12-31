@@ -40,6 +40,29 @@ gcp_console_link = GCPLinker()
 InstanceUriPrefix = namedtuple("InstanceUriPrefix", "zone_name project_id")
 
 
+def _gcp_disk_id(project_id: str, zone: str, name: str) -> str:
+    """The GCPComputeDisk node id: the disk's partial URI, the same key the audit scanner reports."""
+    return f"projects/{project_id}/zones/{zone}/disks/{name}"
+
+
+def _build_instance_disk_rows(instances_list: List[Dict], project_id: str) -> List[Dict]:
+    """
+    One row per zonal disk of project_id attached to an instance. instances.list names the disk in `source`
+    (initializeParams is input-only). Regional and scratch disks have no GCPComputeDisk from the disk sync,
+    so they get no row.
+    """
+    rows = []
+    for instance in instances_list:
+        for disk in instance.get("disks", []):
+            parts = _parse_compute_full_uri_to_partial_uri(disk.get("source") or "").split("/")
+            if len(parts) == 6 and parts[:3] == ["projects", project_id, "zones"] and parts[4] == "disks":
+                rows.append({
+                    "id": _gcp_disk_id(project_id, parts[3], parts[5]),
+                    "instance_id": instance["partial_uri"],
+                })
+    return rows
+
+
 @timeit
 def get_compute_disks(compute: Resource, project_id: str, zones: list, common_job_parameters) -> List[Dict]:
     if not zones:
@@ -59,7 +82,7 @@ def get_compute_disks(compute: Resource, project_id: str, zones: list, common_jo
                             resource_name="compute_instance_disk",
                         )
                         disk["project_id"] = project_id
-                        disk["id"] = f"projects/{project_id}/disks/{disk['name']}"
+                        disk["id"] = _gcp_disk_id(project_id, zone["name"], disk["name"])
                         x = zone["name"].split("-")
                         disk["region"] = f"{x[0]}-{x[1]}"
 
@@ -864,20 +887,13 @@ def _parse_compute_full_uri_to_partial_uri(full_uri: str, version: str = "v1") -
 def _gcp_subnet_id(subnetwork_uri: str) -> str:
     """
     The GCPSubnet node id for a subnetwork reference, keyed exactly as the subnet loader keys it
-    (transform_gcp_subnets): `projects/{project}/locations/{region}/subnetworks/{name}`.
-    NICs and forwarding rules name their subnet by self-link,
-    `.../projects/{project}/regions/{region}/subnetworks/{name}`, whose partial URI never matched that id, so they
-    MERGEd a parentless stub instead of the real subnet.
+    (transform_gcp_subnets): the partial URI `projects/{project}/regions/{region}/subnetworks/{name}`.
     The project stays the subnet's own (a Shared VPC host project), so the key is the same globally unique one the
     host project's subnet sync writes.
     :param subnetwork_uri: The subnetwork self-link or partial URI
-    :return: The GCPSubnet id; the partial URI unchanged if it does not name a regional subnetwork
+    :return: The GCPSubnet id
     """
-    partial = _parse_compute_full_uri_to_partial_uri(subnetwork_uri)
-    parts = partial.split("/")
-    if len(parts) != 6 or parts[0] != "projects" or parts[2] != "regions" or parts[4] != "subnetworks":
-        return partial
-    return f"projects/{parts[1]}/locations/{parts[3]}/subnetworks/{parts[5]}"
+    return _parse_compute_full_uri_to_partial_uri(subnetwork_uri)
 
 
 def _create_gcp_network_tag_id(vpc_partial_uri: str, tag: str) -> str:
@@ -963,8 +979,9 @@ def transform_gcp_subnets(subnet_res: Dict, projectId: str, compute: Resource) -
     for s in subnet_res.get("items", []):
         subnet = {}
 
-        # Has the form `projects/{project}/locations/{region}/subnetworks/{subnet_name}`
-        subnet["id"] = f"projects/{projectid}/locations/{s['region'].split('/')[-1]}/subnetworks/{s['name']}"
+        # Has the form `projects/{project}/regions/{region}/subnetworks/{subnet_name}`, as GCP and the audit
+        # scanner name it. Nodes keyed by the old `.../locations/...` id are removed by the subnet cleanup.
+        subnet["id"] = f"projects/{projectid}/regions/{s['region'].split('/')[-1]}/subnetworks/{s['name']}"
         subnet["partial_uri"] = subnet["id"]
 
         # Let's maintain an on-node reference to the VPC that this subnet belongs to.
@@ -1913,8 +1930,7 @@ def _attach_gcp_vpc(
 ) -> None:
     """
     Attach GCP instances directly to the VPC of each NIC's network.
-    Uses the NIC's network, not its subnet: subnets are stored as .../locations/<region>/... while a NIC names
-    .../regions/<region>/..., so a subnet path never matched. On a Shared VPC the network belongs to the host
+    Uses the NIC's network, not its subnet. On a Shared VPC the network belongs to the host
     project; the VPC node is merged by id so the host project's firewalls, synced separately, hang off it.
     :param neo4j_session: neo4j_session
     :param instances_list: The transformed GCP instance dicts
@@ -2388,14 +2404,7 @@ def sync_gcp_instances(
     load_gcp_instances(neo4j_session, instance_list, gcp_update_tag, common_job_parameters)
 
     # attach compute instances to disks - one batched write across all instances
-    disk_rows = [
-        {
-            "id": f"projects/{project_id}/disks/{disk.get('initializeParams', {}).get('diskName', '')}",
-            "instance_id": instance["partial_uri"],
-        }
-        for instance in instance_list
-        for disk in instance.get("disks", [])
-    ]
+    disk_rows = _build_instance_disk_rows(instance_list, project_id)
     attach_compute_disks_to_instances(neo4j_session, disk_rows, gcp_update_tag, project_id)
 
     # TODO scope the cleanup to the current project - https://github.com/lyft/cartography/issues/381

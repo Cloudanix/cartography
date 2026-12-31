@@ -671,7 +671,8 @@ def transform_api_keys(apikeys: List, project_id: str) -> List[Dict]:
 
     for key in apikeys:
         key['consolelink'] = gcp_console_link.get_console_link(project_id=project_id, api_key_id=key['uid'], resource_name='api_key')
-        key['id'] = key['name']
+        # The API returns the project number in `name`; the audit scanner keys on the project id.
+        key['id'] = f"projects/{project_id}/locations/global/keys/{key['uid']}"
         key['managed_type'] = MANAGED_TYPE_CUSTOM
         list_keys.append(key)
 
@@ -691,7 +692,7 @@ def load_api_keys(
         apikey.firstseen = timestamp()
     SET
         apikey.lastupdated = $gcp_update_tag,
-        apikey.uniqueId = key.name,
+        apikey.uniqueId = key.id,
         apikey.consolelink = key.consolelink,
         apikey.region = key.region,
         apikey.updateTime = key.updateTime,

@@ -118,7 +118,7 @@ def test_transform_and_load_subnets(neo4j_session):
 
     expected_nodes = {
         (
-            'projects/project-abc/locations/europe-west2/subnetworks/default',
+            'projects/project-abc/regions/europe-west2/subnetworks/default',
             'europe-west2',
             '10.0.0.1',
             '10.0.0.0/20',
@@ -337,7 +337,7 @@ def test_vpc_to_subnets(neo4j_session):
     expected_nodes = {
         (
             'projects/project-abc/global/networks/default',
-            'projects/project-abc/locations/europe-west2/subnetworks/default',
+            'projects/project-abc/regions/europe-west2/subnetworks/default',
             'europe-west2',
             '10.0.0.1',
             '10.0.0.0/20',
@@ -399,7 +399,7 @@ def test_nic_to_subnets(neo4j_session):
     expected_nodes = {(
         'projects/project-abc/zones/europe-west2-b/instances/instance-1-test/networkinterfaces/nic0',
         '10.0.0.3',
-        'projects/project-abc/locations/europe-west2/subnetworks/default',
+        'projects/project-abc/regions/europe-west2/subnetworks/default',
         '10.0.0.1',
         '10.0.0.0/20',
     )}
@@ -956,7 +956,7 @@ def _shared_vpc_params(project_id, update_tag):
 def _transformed_instance(project_id, name, vpc_id, region='us-central1'):
     """The fields load_gcp_instances reads, shaped as transform_gcp_instances returns them."""
     network = f'https://www.googleapis.com/compute/v1/{vpc_id}'
-    subnet = f'projects/{vpc_id.split("/")[1]}/locations/{region}/subnetworks/default'
+    subnet = f'projects/{vpc_id.split("/")[1]}/regions/{region}/subnetworks/default'
     return {
         'name': name, 'status': 'RUNNING', 'natIP': '34.9.9.9', 'project_id': project_id,
         'partial_uri': f'projects/{project_id}/zones/{region}-a/instances/{name}',
@@ -968,8 +968,7 @@ def _transformed_instance(project_id, name, vpc_id, region='us-central1'):
 
 
 def test_instances_join_the_vpc_of_their_nic_network(neo4j_session):
-    # The host project's sync wrote the shared VPC and its firewall at an earlier tag. Subnets are
-    # stored as projects/<p>/locations/<r>/subnetworks/<s>, which a NIC's .../regions/... subnet never matches.
+    # The host project's sync wrote the shared VPC and its firewall at an earlier tag.
     neo4j_session.run(
         """
         MERGE (:CloudanixWorkspace{id: $ws})-[:OWNER]->(o:GCPOrganization{id: $org})
@@ -978,7 +977,7 @@ def test_instances_join_the_vpc_of_their_nic_network(neo4j_session):
         MERGE (host)-[:RESOURCE]->(vpc:GCPVpc{id: $vpc}) SET vpc.lastupdated = $old
         MERGE (vpc)-[:RESOURCE]->(:GCPFirewall{id: $vpc + '/fw'})
         MERGE (svc)-[:RESOURCE]->(own:GCPVpc{id: $own})
-        MERGE (own)-[:RESOURCE]->(:GCPSubnet{id: 'projects/proj-svc/locations/us-central1/subnetworks/default'})
+        MERGE (own)-[:RESOURCE]->(:GCPSubnet{id: 'projects/proj-svc/regions/us-central1/subnetworks/default'})
         """,
         ws=SHARED_WORKSPACE_ID, org=SHARED_ORG_ID, host=SHARED_HOST_PROJECT, svc=SHARED_SVC_PROJECT,
         vpc=SHARED_VPC_ID, own=SHARED_OWN_VPC_ID, old=100,
@@ -1352,7 +1351,7 @@ def test_vm_with_external_ip_on_a_network_whose_firewalls_we_cannot_see_is_publi
     }
 
 
-# NIC -> subnet keys. The subnet loader keys GCPSubnet as projects/<p>/locations/<r>/subnetworks/<s>; NICs and
+# NIC -> subnet keys. The subnet loader keys GCPSubnet as projects/<p>/regions/<r>/subnetworks/<s>; NICs and
 # forwarding rules name their subnet by self-link (.../projects/<p>/regions/<r>/subnetworks/<s>).
 NIC_WORKSPACE_ID = 'ws-nic-subnet'
 NIC_ORG_ID = 'org-nic-subnet'
@@ -1378,7 +1377,7 @@ def _subnet_self_link(project_id):
 
 
 def _real_subnet_id(project_id):
-    return f'projects/{project_id}/locations/{NIC_REGION}/subnetworks/app'
+    return f'projects/{project_id}/regions/{NIC_REGION}/subnetworks/app'
 
 
 def _seed_nic_org(neo4j_session):
@@ -1508,9 +1507,9 @@ def test_instance_cleanup_drops_stale_stub_subnet_edges_and_access_configs(neo4j
     _seed_nic_org(neo4j_session)
     _sync_vpc_and_subnet(neo4j_session, NIC_SVC_PROJECT, 100)
     _sync_instance(neo4j_session, NIC_SVC_PROJECT, 'nic-legacy-vm', NIC_SVC_PROJECT, 100)
-    # Written by the previous release: the NIC hangs off a parentless stub keyed by its .../regions/... self-link,
+    # Written by a previous release: the NIC hangs off a parentless stub keyed by the old .../locations/... id,
     # and has an access config for an external IP since removed from the VM.
-    legacy_stub = f'projects/{NIC_SVC_PROJECT}/regions/{NIC_REGION}/subnetworks/app'
+    legacy_stub = f'projects/{NIC_SVC_PROJECT}/locations/{NIC_REGION}/subnetworks/app'
     neo4j_session.run(
         "MATCH (:GCPInstance{instancename: 'nic-legacy-vm'})-[:NETWORK_INTERFACE]->(nic)-[real:PART_OF_SUBNET]->() "
         "DELETE real "

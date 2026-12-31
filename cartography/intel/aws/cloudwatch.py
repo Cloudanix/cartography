@@ -502,7 +502,7 @@ def _flow_log_console_link(flowlog: Dict, current_aws_account_id: str, region: s
     """
     Link to the console page of the VPC, subnet or ENI the flow log watches, or None for any other
     resource (transit gateway, attachment): cloudconsolelink has no page for those, and the synthetic
-    vcp-flow-log node id would only resolve to the EC2 service home.
+    vpc-flow-log node id would only resolve to the EC2 service home.
     """
     # Assumes the watched resource is in this account and the aws partition: DescribeFlowLogs does not
     # return the resource's owner. A shared VPC owned by another account, or GovCloud/China, will not open.
@@ -521,8 +521,9 @@ def transform_flow_logs(
 ) -> List[Dict]:
     flowlogs = []
     for flowlog in logs:
-        # "vcp" typo is the node id (MERGE key); kept so existing nodes and findings keep their identity.
-        flowlog["arn"] = f"arn:{partition}:ec2:{region}:{current_aws_account_id}:vcp-flow-log/{flowlog['FlowLogId']}"
+        # Real AWS ARN format, the same key the audit scanner reports. Nodes keyed by the old "vcp" typo
+        # are not refreshed and the flow log cleanup deletes them.
+        flowlog["arn"] = f"arn:{partition}:ec2:{region}:{current_aws_account_id}:vpc-flow-log/{flowlog['FlowLogId']}"
         flowlog["consolelink"] = _flow_log_console_link(flowlog, current_aws_account_id, region)
         flowlog["region"] = region
         flowlogs.append(flowlog)

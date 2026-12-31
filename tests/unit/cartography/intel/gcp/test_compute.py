@@ -30,7 +30,7 @@ def test_transform_gcp_subnets(mocker):
 
     subnet = subnet_list[0]
     assert subnet['ip_cidr_range'] == '10.0.0.0/20'
-    assert subnet['partial_uri'] == 'projects/project-abc/locations/europe-west2/subnetworks/default'
+    assert subnet['partial_uri'] == 'projects/project-abc/regions/europe-west2/subnetworks/default'
     assert subnet['region'] == 'europe-west2'
     assert not subnet['private_ip_google_access']
 
@@ -55,9 +55,9 @@ def test_gcp_subnet_id_is_the_subnet_loader_key(mocker):
     loaded = cartography.intel.gcp.compute.transform_gcp_subnets(VPC_SUBNET_RESPONSE, 'project-abc', None)[0]
 
     # A NIC / forwarding rule self-link resolves to the id the subnet loader writes.
-    assert gcp_subnet_id(self_link) == loaded['id'] == 'projects/project-abc/locations/europe-west2/subnetworks/default'
+    assert gcp_subnet_id(self_link) == loaded['id'] == 'projects/project-abc/regions/europe-west2/subnetworks/default'
     assert gcp_subnet_id('projects/host/regions/us-east1/subnetworks/shared') == \
-        'projects/host/locations/us-east1/subnetworks/shared'
+        'projects/host/regions/us-east1/subnetworks/shared'
     # Already a subnet id, or not a regional subnetwork: the partial URI, unchanged.
     assert gcp_subnet_id(loaded['id']) == loaded['id']
     assert gcp_subnet_id('https://www.googleapis.com/compute/v1/projects/p/global/networks/n') == \

@@ -209,6 +209,8 @@ def load_gcp_projects(
     MERGE (project:GCPProject{id: $ProjectId})
     ON CREATE SET project.firstseen = timestamp()
     SET project.projectid = $ProjectId,
+    // Resource name inventory exports as uniqueId; id stays the bare project id every query anchors on.
+    project.uniqueId = $UniqueId,
     project.region = $region,
     project.projectnumber = $ProjectNumber,
     project.displayname = $DisplayName,
@@ -240,6 +242,7 @@ def load_gcp_projects(
             query,
             OrganizationId=common_job_parameters['GCP_ORGANIZATION_ID'],
             ProjectId=project['projectId'],
+            UniqueId=f"projects/{project['projectId']}",
             ProjectNumber=project['projectNumber'],
             DisplayName=project.get('name', None),
             LifecycleState=project.get('lifecycleState', None),

@@ -54,7 +54,7 @@ Deliberately not fixed here (not link bugs; separate PRs):
   nodes are never written. Their link args are already correct.
 - gcp/pubsublite.py `project_id` stored as a tuple; Pub/Sub Lite is shut down, module can likely go.
 - gitlab/projects.py GitLabProject MERGE id churn (new node every run).
-- aws flow log node id keeps the `vcp-flow-log` typo: changing it would recreate every node.
+- aws flow log node id kept the `vcp-flow-log` typo here; since fixed to `vpc-flow-log` (nodes are recreated once).
 - aws pending SNS subscriptions all share id `PendingConfirmation`.
 - ~58 pre-existing unit failures/errors (integration fixtures in tests/unit, stale mocks, neo4j 5 imports).
 
