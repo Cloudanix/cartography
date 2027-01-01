@@ -603,6 +603,11 @@ def _trust_conditions_by_principal(statements: List[Dict]) -> Dict[str, Dict[str
     return conditions
 
 
+def _trust_statements(role: Dict) -> List[Dict]:
+    """The role's trust policy statements. IAM also accepts one statement without a list around it."""
+    return ensure_list(role["AssumeRolePolicyDocument"]["Statement"])
+
+
 def _is_outside_party(external_principal: Dict[str, Any]) -> bool:
     """True when the trust policy lets this principal of another account or identity provider assume the role.
 
@@ -745,8 +750,8 @@ def transform_roles(
             role.get("AssumeRolePolicyDocument"), common_job_parameters["AWS_ACCOUNT_ID"], provider_audiences,
         )
         ExternalAccountPrincipals = []
-        trust_conditions = _trust_conditions_by_principal(role["AssumeRolePolicyDocument"]["Statement"])
-        for statement in role["AssumeRolePolicyDocument"]["Statement"]:
+        trust_conditions = _trust_conditions_by_principal(_trust_statements(role))
+        for statement in _trust_statements(role):
             principal_entries = _parse_principal_entries(statement["Principal"])
             for principal_type, principal in principal_entries:
                 internal_principal = False
@@ -1188,7 +1193,7 @@ def load_roles(
             "role_arn": role["Arn"],
         }
         for role in roles
-        for statement in role["AssumeRolePolicyDocument"]["Statement"]
+        for statement in _trust_statements(role)
         for principal_type, principal_value in _parse_principal_entries(statement["Principal"])
     ]
     load_graph_data(

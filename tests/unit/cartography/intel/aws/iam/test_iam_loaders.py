@@ -144,6 +144,23 @@ class TestLoadRoles:
         assert {"spn_arn": "*", "spn_type": "AWS", "role_arn": wildcard_role["Arn"]} in trust_rows
         assert len([row for row in trust_rows if row["role_arn"] == ROLE["Arn"]]) == 2
 
+    def test_single_statement_without_a_list_does_not_stop_the_other_roles(self):
+        # IAM accepts one statement without a list around it. It used to raise and stop the account's role sync.
+        single = {
+            **ROLE, "Arn": "arn:aws:iam::1234:role/single", "ExternalAccountPrincipals": [],
+            "AssumeRolePolicyDocument": {"Statement": {"Effect": "Allow", "Principal": {"AWS": "9999"}}},
+        }
+        session = MagicMock()
+
+        iam.load_roles(session, [single, ROLE], TEST_ACCOUNT_ID, TEST_UPDATE_TAG)
+
+        trust_rows = session.execute_write.call_args_list[2].kwargs["DictList"]
+        assert [(row["role_arn"], row["spn_arn"]) for row in trust_rows] == [
+            (single["Arn"], "9999"),
+            (ROLE["Arn"], "ec2.amazonaws.com"),
+            (ROLE["Arn"], "arn:aws:iam::1234:root"),
+        ]
+
 
 class TestLoadGroups:
     def test_single_batched_write(self):

@@ -557,6 +557,10 @@ def test_principal_that_is_denied_or_cannot_assume_the_role_is_not_an_outside_pa
     assert _trusted(mocker, _allow({"AWS": VENDOR}, action="sts:TagSession")) == []
 
 
+def test_role_whose_trust_policy_is_one_statement_without_a_list_is_read(mocker):
+    assert _transform_trust(mocker, {"role": _allow({"AWS": VENDOR})})["role"][0]["principal"] == VENDOR
+
+
 @pytest.mark.parametrize(
     "condition", [
         {"StringEquals": {"aws:PrincipalAccount": "000000000000"}},
