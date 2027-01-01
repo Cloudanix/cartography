@@ -132,7 +132,7 @@ def test_provider_lookup_errors(mocker, code, expected):
     assert iam._oidc_provider_audiences(session, GITHUB) == expected
 
 
-def test_transform_roles_finds_open_roles_access_analyzer_did_not_list(mocker):
+def test_transform_roles_finds_open_roles(mocker):
     session = mocker.Mock()
     client = session.client.return_value
     client.get_paginator.return_value.paginate.return_value = []
@@ -144,9 +144,9 @@ def test_transform_roles_finds_open_roles_access_analyzer_did_not_list(mocker):
         } for i in range(2)
     ]
 
-    result = iam.transform_roles(session, roles, [], {"AWS_ACCOUNT_ID": ACCOUNT_ID, "AWS_INTERNAL_ACCOUNTS": []})
+    result = iam.transform_roles(session, roles, {"AWS_ACCOUNT_ID": ACCOUNT_ID, "AWS_INTERNAL_ACCOUNTS": []})
 
     assert [role["TrustOpenTo"] for role in result["Roles"]] == [ANY_GITHUB, ANY_GITHUB]
-    # Third-party classification is a separate fact and stays as it was.
+    # The provider is in the role's own account, so the role lists no outside party.
     assert [role["ExternalAccountPrincipals"] for role in result["Roles"]] == [[], []]
     client.get_open_id_connect_provider.assert_called_once_with(OpenIDConnectProviderArn=GITHUB)

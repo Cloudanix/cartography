@@ -1,3 +1,5 @@
+import pytest
+
 from cartography.intel.aws import iam
 from cartography.intel.aws.iam import PolicyType
 from cartography.intel.aws.iam import transform_policy_data
@@ -124,6 +126,7 @@ NO_TRUST_CONDITIONS = {
     "trust_source_account": False, "trust_oidc_audience": [], "trust_oidc_subject": [], "trust_condition_keys": [],
 }
 VENDOR = "arn:aws:iam::999999999901:root"
+OTHER_VENDOR = "arn:aws:iam::999999999902:root"
 GITHUB = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
 
 
@@ -155,7 +158,6 @@ def test_transform_roles_paginates_organization_accounts(mocker):
     result = iam.transform_roles(
         session,
         roles,
-        [{"resource": roles[0]["Arn"]}],
         {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
     )
 
@@ -200,7 +202,6 @@ def test_transform_roles_keeps_the_trust_policy_principal_type(mocker):
     result = iam.transform_roles(
         session,
         roles,
-        [{"resource": roles[0]["Arn"]}],
         {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
     )
 
@@ -261,7 +262,6 @@ def test_transform_roles_flags_the_management_account_from_a_member_account(mock
     result = iam.transform_roles(
         session,
         roles,
-        [{"resource": roles[0]["Arn"]}],
         {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
     )
 
@@ -285,7 +285,6 @@ def test_transform_roles_management_account_listed_by_list_accounts_is_cross_acc
     result = iam.transform_roles(
         session,
         roles,
-        [{"resource": roles[0]["Arn"]}],
         {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
     )
 
@@ -331,7 +330,6 @@ def test_transform_roles_falls_back_to_internal_accounts_when_the_client_cannot_
     result = iam.transform_roles(
         session,
         roles,
-        [{"resource": roles[0]["Arn"]}],
         {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": ["444444444444"]},
     )
 
@@ -429,7 +427,7 @@ def test_transform_roles_puts_trust_conditions_on_each_entry(mocker):
     }]
 
     result = iam.transform_roles(
-        session, roles, [{"resource": roles[0]["Arn"]}],
+        session, roles,
         {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
     )
 
@@ -439,7 +437,6 @@ def test_transform_roles_puts_trust_conditions_on_each_entry(mocker):
 
 
 def _transform_trust(mocker, statements_by_role):
-    # Every role is in an Access Analyzer finding, so each one's trusted principals are summarized.
     session = mocker.Mock()
     session.client.return_value.get_paginator.return_value.paginate.return_value = []
     roles = [
@@ -447,7 +444,7 @@ def _transform_trust(mocker, statements_by_role):
         for name, statements in statements_by_role.items()
     ]
     result = iam.transform_roles(
-        session, roles, [{"resource": role["Arn"]} for role in roles],
+        session, roles,
         {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []},
     )
     return {role["Arn"].rsplit("/", 1)[1]: role["ExternalAccountPrincipals"] for role in result["Roles"]}
@@ -481,6 +478,112 @@ def test_transform_roles_handles_scalar_and_aws_wildcard_principals_beside_an_or
     assert "o-abc" not in repr(entries)
 
 
+def _trusted(mocker, *statements):
+    return [entry["principal"] for entry in _transform_trust(mocker, {"role": list(statements)})["role"]]
+
+
+def _allow(principal, condition=None, action="sts:AssumeRole"):
+    return {
+        "Effect": "Allow", "Action": action, "Principal": principal, **({"Condition": condition} if condition else {}),
+    }
+
+
+def test_transform_roles_takes_outside_parties_from_every_trust_policy_without_access_analyzer(mocker):
+    session = mocker.Mock()
+    session.client.return_value.get_paginator.return_value.paginate.return_value = []
+    roles = [
+        {"Arn": f"arn:aws:iam::000000000000:role/{i}", "AssumeRolePolicyDocument": {"Statement": [_allow(principal)]}}
+        for i, principal in enumerate([{"AWS": VENDOR}, {"AWS": "999999999901"}, {"Federated": "accounts.google.com"}])
+    ]
+
+    result = iam.transform_roles(session, roles, {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": []})
+
+    assert [[p["principal"] for p in role["ExternalAccountPrincipals"]] for role in result["Roles"]] == [
+        [VENDOR], ["999999999901"], ["accounts.google.com"],
+    ]
+    assert mocker.call("accessanalyzer") not in [mocker.call(*c.args) for c in session.client.call_args_list]
+
+
+@pytest.mark.parametrize(
+    "principal", [
+        {"Service": "ec2.amazonaws.com"},
+        {"Service": ["ecs.amazonaws.com", "pods.eks.amazonaws.com"]},
+        {"AWS": "arn:aws:iam::000000000000:root", "Service": "lambda.amazonaws.com"},
+        {"Federated": "arn:aws:iam::000000000000:saml-provider/Okta"},
+        {"AWS": "000000000000"},
+    ],
+)
+def test_role_for_aws_services_or_its_own_account_has_no_outside_party(mocker, principal):
+    assert _trusted(mocker, _allow(principal)) == []
+
+
+def test_service_is_kept_next_to_an_outside_party(mocker):
+    assert _trusted(mocker, _allow({"Service": "ec2.amazonaws.com", "AWS": VENDOR})) == ["ec2.amazonaws.com", VENDOR]
+
+
+def test_service_next_to_an_organization_account_does_not_make_the_role_third_party(mocker):
+    session = mocker.Mock()
+    session.client.return_value.get_paginator.return_value.paginate.return_value = []
+    internal = "arn:aws:iam::222222222222:root"
+    roles = [
+        {"Arn": f"arn:aws:iam::000000000000:role/{i}", "AssumeRolePolicyDocument": {"Statement": [_allow(principal)]}}
+        for i, principal in enumerate([
+            {"AWS": internal, "Service": "ec2.amazonaws.com"},
+            {"AWS": [internal, VENDOR], "Service": "ec2.amazonaws.com"},
+        ])
+    ]
+
+    result = iam.transform_roles(
+        session, roles, {"AWS_ACCOUNT_ID": "000000000000", "AWS_INTERNAL_ACCOUNTS": ["222222222222"]},
+    )
+
+    assert [
+        [(p["principal"], p["access_type"]) for p in role["ExternalAccountPrincipals"]] for role in result["Roles"]
+    ] == [
+        [(internal, "CrossAccount")],
+        [(internal, "CrossAccount"), (VENDOR, "ThirdParty"), ("ec2.amazonaws.com", "ThirdParty")],
+    ]
+
+
+def test_cognito_and_deleted_principals_are_outside_parties(mocker):
+    # Cognito's host looks like an AWS service, but it is an identity provider. A deleted principal is a leftover to
+    # remove from the policy.
+    for principal in ({"Federated": "cognito-identity.amazonaws.com"}, {"AWS": "AROAEXAMPLEEXAMPLE123"}):
+        assert _trusted(mocker, _allow(principal)) == list(principal.values())
+
+
+def test_principal_that_is_denied_or_cannot_assume_the_role_is_not_an_outside_party(mocker):
+    assert _trusted(mocker, {**_allow({"AWS": VENDOR}), "Effect": "Deny"}) == []
+    assert _trusted(mocker, _allow({"AWS": VENDOR}, action="sts:TagSession")) == []
+
+
+@pytest.mark.parametrize(
+    "condition", [
+        {"StringEquals": {"aws:PrincipalAccount": "000000000000"}},
+        {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::000000000000:role/deploy-*"}},
+        {"StringLike": {"AWS:principalarn": ["arn:aws:iam::000000000000:*", "arn:aws:sts::000000000000:*"]}},
+    ],
+)
+def test_star_limited_to_the_own_account_is_not_an_outside_party(mocker, condition):
+    assert _trusted(mocker, _allow({"AWS": "*"}, condition)) == []
+    # Another statement without that limit lets anyone in.
+    assert _trusted(mocker, _allow("*", condition), _allow("*")) == ["*"]
+
+
+@pytest.mark.parametrize(
+    "condition", [
+        None,
+        {"StringEquals": {"aws:PrincipalOrgID": "o-example"}},
+        {"StringEquals": {"aws:PrincipalAccount": ["000000000000", "999999999901"]}},
+        {"StringNotEquals": {"aws:PrincipalAccount": "000000000000"}},
+        {"StringEqualsIfExists": {"aws:PrincipalAccount": "000000000000"}},
+        {"ArnLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/deploy"}},
+    ],
+)
+def test_star_that_can_let_in_another_account_is_an_outside_party(mocker, condition):
+    assert _trusted(mocker, _allow({"AWS": "*"}, condition)) == ["*"]
+
+
 def test_unconditioned_tag_session_does_not_cancel_the_external_id_on_assume_role(mocker):
     entries = _transform_trust(mocker, {"vendor": [
         {
@@ -498,9 +601,12 @@ def test_tag_session_allow_does_not_turn_a_denied_assumption_into_allow(mocker):
     entries = _transform_trust(mocker, {"vendor": [
         {"Effect": "Allow", "Action": "sts:TagSession", "Principal": {"AWS": VENDOR}},
         {"Effect": "Deny", "Action": "sts:AssumeRole", "Principal": {"AWS": VENDOR}},
+        {"Effect": "Allow", "Action": "sts:AssumeRole", "Principal": {"AWS": OTHER_VENDOR}},
     ]})
 
-    assert {entry["trust_effect"] for entry in entries["vendor"]} == {"Deny"}
+    assert {(entry["principal"], entry["trust_effect"]) for entry in entries["vendor"]} == {
+        (VENDOR, "Deny"), (OTHER_VENDOR, "Allow"),
+    }
 
 
 def test_principal_named_only_for_non_assume_actions_has_unknown_trust():
