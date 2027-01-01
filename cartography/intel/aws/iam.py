@@ -603,6 +603,34 @@ def _trust_conditions_by_principal(statements: List[Dict]) -> Dict[str, Dict[str
     return conditions
 
 
+def _trust_statements(role: Dict) -> List[Dict]:
+    """The role's trust policy statements. IAM also accepts one statement without a list around it."""
+    return ensure_list(role["AssumeRolePolicyDocument"]["Statement"])
+
+
+def _is_outside_party(external_principal: Dict[str, Any]) -> bool:
+    """True when the trust policy lets this principal of another account or identity provider assume the role.
+
+    False for an AWS service, and for a principal that no Allow statement lets assume the role.
+    """
+    return external_principal["principal_type"] != "Service" and external_principal.get("trust_effect") == "Allow"
+
+
+def _limited_to_own_account(condition: Any, own_account_id: str) -> bool:
+    """True when the Condition lets in only principals of the role's own account, so "*" doesn't mean anyone."""
+    own_arn = re.compile(rf"arn:[^:]+:(iam|sts)::{re.escape(own_account_id)}:.+")
+    for operator, pairs in (condition if isinstance(condition, dict) else {}).items():
+        if not isinstance(pairs, dict) or not _requiring_condition_operator(str(operator)):
+            continue
+        for key, value in pairs.items():
+            values = [str(v) for v in _listed(value)]
+            if str(key).lower() == "aws:principalaccount" and values and all(v == own_account_id for v in values):
+                return True
+            if str(key).lower() == "aws:principalarn" and values and all(own_arn.fullmatch(v) for v in values):
+                return True
+    return False
+
+
 # Who a role lets in when its trust policy is open to strangers (AWSRole.trust_open_to).
 TRUST_ANY_AWS_ACCOUNT = "any_aws_account"
 TRUST_ANY_GITHUB_REPOSITORY = "any_github_repository"
@@ -702,11 +730,14 @@ def _trust_open_to(
 def transform_roles(
     boto3_session: boto3.session.Session,
     roles: List[Dict],
-    external_access_roles: List[Dict],
     common_job_parameters: Dict,
 ) -> Dict:
-    external_access_roles_arn_list = [d["resource"] for d in external_access_roles if "resource" in d]
+    """Adds TrustOpenTo and ExternalAccountPrincipals to each role.
 
+    ExternalAccountPrincipals comes from the trust policy alone, so it needs nothing set up in the account. It holds
+    the role's outside parties (_is_outside_party). The role's other principals, such as AWS services, are added only
+    when one of those parties is a third party: they are ThirdParty too, and alone they would make the role one.
+    """
     internal_accounts, management_account_id = _get_organization_accounts(boto3_session)
 
     # Called only for a role that trusts any GitHub repository, once per provider.
@@ -719,43 +750,52 @@ def transform_roles(
             role.get("AssumeRolePolicyDocument"), common_job_parameters["AWS_ACCOUNT_ID"], provider_audiences,
         )
         ExternalAccountPrincipals = []
-        if role["Arn"] in external_access_roles_arn_list:
-            trust_conditions = _trust_conditions_by_principal(role["AssumeRolePolicyDocument"]["Statement"])
-            for statement in role["AssumeRolePolicyDocument"]["Statement"]:
-                principal_entries = _parse_principal_entries(statement["Principal"])
-                for principal_type, principal in principal_entries:
-                    internal_principal = False
+        trust_conditions = _trust_conditions_by_principal(_trust_statements(role))
+        for statement in _trust_statements(role):
+            principal_entries = _parse_principal_entries(statement["Principal"])
+            for principal_type, principal in principal_entries:
+                internal_principal = False
 
-                    try:
-                        account_id = principal.split(":")[4]
-                    except Exception:
-                        account_id = principal
+                try:
+                    account_id = principal.split(":")[4]
+                except Exception:
+                    account_id = principal
 
-                    if account_id == common_job_parameters["AWS_ACCOUNT_ID"]:
-                        continue
+                if account_id == common_job_parameters["AWS_ACCOUNT_ID"]:
+                    continue
 
-                    if internal_accounts and account_id in internal_accounts:
-                        internal_principal = True
+                if principal == "*" and _limited_to_own_account(
+                    statement.get("Condition"), common_job_parameters["AWS_ACCOUNT_ID"],
+                ):
+                    continue
 
-                    if (
-                        common_job_parameters["AWS_INTERNAL_ACCOUNTS"] and
-                        account_id in common_job_parameters["AWS_INTERNAL_ACCOUNTS"]
-                    ):
-                        internal_principal = True
+                if internal_accounts and account_id in internal_accounts:
+                    internal_principal = True
 
-                    ExternalAccountPrincipals.append(
-                        {
-                            "access_type": "CrossAccount" if internal_principal else "ThirdParty",
-                            "account_id": account_id,
-                            "principal": principal,
-                            "principal_type": principal_type,
-                            "org_management_account": management_account_id is not None and
-                            account_id == management_account_id,
-                            **trust_conditions.get(principal, {}),
-                        },
-                    )
+                if (
+                    common_job_parameters["AWS_INTERNAL_ACCOUNTS"] and
+                    account_id in common_job_parameters["AWS_INTERNAL_ACCOUNTS"]
+                ):
+                    internal_principal = True
 
-        role["ExternalAccountPrincipals"] = ExternalAccountPrincipals
+                ExternalAccountPrincipals.append(
+                    {
+                        "access_type": "CrossAccount" if internal_principal else "ThirdParty",
+                        "account_id": account_id,
+                        "principal": principal,
+                        "principal_type": principal_type,
+                        "org_management_account": management_account_id is not None and
+                        account_id == management_account_id,
+                        **trust_conditions.get(principal, {}),
+                    },
+                )
+
+        has_third_party = any(
+            _is_outside_party(p) and p["access_type"] == "ThirdParty" for p in ExternalAccountPrincipals
+        )
+        role["ExternalAccountPrincipals"] = [
+            p for p in ExternalAccountPrincipals if has_third_party or _is_outside_party(p)
+        ]
 
     return {"Roles": roles}
 
@@ -1153,7 +1193,7 @@ def load_roles(
             "role_arn": role["Arn"],
         }
         for role in roles
-        for statement in role["AssumeRolePolicyDocument"]["Statement"]
+        for statement in _trust_statements(role)
         for principal_type, principal_value in _parse_principal_entries(statement["Principal"])
     ]
     load_graph_data(
@@ -1826,8 +1866,7 @@ def sync_roles(
 ) -> None:
     logger.info("Syncing IAM roles for account '%s'.", current_aws_account_id)
     data = get_role_list_data(boto3_session)
-    external_access_roles = get_external_access_roles(boto3_session, common_job_parameters, regions)
-    data = transform_roles(boto3_session, data["Roles"], external_access_roles, common_job_parameters)
+    data = transform_roles(boto3_session, data["Roles"], common_job_parameters)
 
     logger.info(f"Total Roles: {len(data['Roles'])}")
 

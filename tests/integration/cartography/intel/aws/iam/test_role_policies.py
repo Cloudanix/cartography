@@ -10,7 +10,10 @@ from tests.data.aws.iam.user_policies import GET_ROLE_LIST_DATA
 
 AWS_UPDATE_TAG = 111111
 AWS_ACCOUNT_ID = '1234'
-PARAMS = {'UPDATE_TAG': AWS_UPDATE_TAG, 'AWS_ID': AWS_ACCOUNT_ID}
+PARAMS = {
+    'UPDATE_TAG': AWS_UPDATE_TAG, 'AWS_ID': AWS_ACCOUNT_ID, 'AWS_ACCOUNT_ID': AWS_ACCOUNT_ID,
+    'AWS_INTERNAL_ACCOUNTS': [],
+}
 
 
 @mock.patch.object(cartography.intel.aws.iam, 'sync_role_managed_policies')  # because this test is for inline pols only
