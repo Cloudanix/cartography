@@ -86,3 +86,20 @@ def test_ec2_key_pairs_analysis_job(neo4j_session, *args):
         for n in nodes
     }
     assert actual_nodes == expected_nodes
+
+
+def test_load_ec2_key_pairs_stores_the_key_type(neo4j_session):
+    neo4j_session.run("MERGE (:AWSAccount{id: '777777777775'})")
+    data = [
+        {'KeyName': 'kt-rsa', 'region': TEST_REGION, 'KeyType': 'rsa'},
+        {'KeyName': 'kt-ed', 'region': TEST_REGION, 'KeyType': 'ed25519'},
+        {'KeyName': 'kt-unknown', 'region': TEST_REGION},
+    ]
+
+    cartography.intel.aws.ec2.key_pairs.load_ec2_key_pairs(neo4j_session, data, '777777777775', TEST_UPDATE_TAG)
+
+    rows = neo4j_session.run(
+        "MATCH (:AWSAccount{id: '777777777775'})-[:RESOURCE]->(k:EC2KeyPair) "
+        "RETURN k.keyname AS name, k.keytype AS type",
+    )
+    assert {r['name']: r['type'] for r in rows} == {'kt-rsa': 'rsa', 'kt-ed': 'ed25519', 'kt-unknown': None}

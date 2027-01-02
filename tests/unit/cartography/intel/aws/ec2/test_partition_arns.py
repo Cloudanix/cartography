@@ -159,6 +159,23 @@ def test_load_ec2_key_pairs(run_write_query, kwargs, region, prefix):
     assert run_write_query.call_args.kwargs['ARN'] == f'{prefix}ec2:{region}:{ACCOUNT}:key-pair/k1'
 
 
+@patch.object(key_pairs, 'run_write_query')
+def test_load_ec2_key_pairs_stores_the_key_type(run_write_query):
+    data = [
+        {'KeyName': 'k-rsa', 'region': 'us-east-1', 'KeyType': 'rsa'},
+        {'KeyName': 'k-ed', 'region': 'us-east-1', 'KeyType': 'ed25519'},
+        {'KeyName': 'k-unknown', 'region': 'us-east-1'},
+    ]
+
+    key_pairs.load_ec2_key_pairs(MagicMock(), data, ACCOUNT, 1)
+
+    assert [c.kwargs['KeyType'] for c in run_write_query.call_args_list] == ['rsa', 'ed25519', None]
+    query = run_write_query.call_args.args[1]
+    assert 'keypair.keytype = $KeyType' in query
+    # Set on every sync, not only when the node is created.
+    assert 'keytype' not in query.split('SET keypair.keyname')[0]
+
+
 @pytest.mark.parametrize('kwargs, region, prefix', PARTITION_CASES)
 @patch.object(launch_templates, 'load_graph_data')
 @patch.object(launch_templates, 'aws_console_link')

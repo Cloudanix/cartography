@@ -26,6 +26,12 @@ logger = logging.getLogger(__name__)
 aws_console_link = AWSLinker()
 
 
+# Algorithm lists DescribeKey returns for a key; each is present only for the matching KeyUsage.
+KMS_ALGORITHM_LIST_FIELDS = (
+    'SigningAlgorithms', 'EncryptionAlgorithms', 'KeyAgreementAlgorithms', 'EncapsulationAlgorithms',
+)
+
+
 def filter_live_kms_keys(keys: List[Dict]) -> List[Dict]:
     """Drop keys pending deletion; keep Enabled/Disabled (still security-relevant)."""
     return [key for key in keys if key.get('KeyState') != 'PendingDeletion']
@@ -347,6 +353,13 @@ def load_kms_keys(
     kmskey.enabled = k.Enabled,
     kmskey.keystate = k.KeyState,
     kmskey.keymanager = k.KeyManager,
+    kmskey.keyspec = k.KeySpec,
+    kmskey.keyusage = k.KeyUsage,
+    kmskey.origin = k.Origin,
+    kmskey.signingalgorithms = k.SigningAlgorithms,
+    kmskey.encryptionalgorithms = k.EncryptionAlgorithms,
+    kmskey.keyagreementalgorithms = k.KeyAgreementAlgorithms,
+    kmskey.encapsulationalgorithms = k.EncapsulationAlgorithms,
     kmskey.isdefault = CASE WHEN k.KeyManager = 'AWS' THEN true ELSE false END,
     kmskey.customkeystoreid = k.CustomKeyStoreId,
     kmskey.cloudhsmclusterid = k.CloudHsmClusterId,
@@ -367,6 +380,10 @@ def load_kms_keys(
         key['DeletionDate'] = str(key.get('DeletionDate'))
         key['ValidTo'] = str(key.get('ValidTo'))
         key['consolelink'] = aws_console_link.get_console_link(arn=key['Arn'])
+        # Sorted so the stored list is the same on every sync, whatever order the API returns.
+        for field in KMS_ALGORITHM_LIST_FIELDS:
+            if key.get(field):
+                key[field] = sorted(key[field])
 
     load_graph_data(
         neo4j_session,

@@ -51,6 +51,7 @@ def load_ec2_key_pairs(
     MERGE (keypair:KeyPair:EC2KeyPair{arn: $ARN, id: $ARN})
     ON CREATE SET keypair.firstseen = timestamp()
     SET keypair.keyname = $KeyName, keypair.keyfingerprint = $KeyFingerprint, keypair.region = $Region,
+    keypair.keytype = $KeyType,
     keypair.consolelink = $consolelink,
     keypair.lastupdated = $update_tag
     WITH keypair
@@ -74,6 +75,7 @@ def load_ec2_key_pairs(
             ARN=key_pair_arn,
             KeyName=key_name,
             KeyFingerprint=key_fingerprint,
+            KeyType=key_pair.get("KeyType"),
             AWS_ACCOUNT_ID=current_aws_account_id,
             Region=region,
             consolelink=consolelink,

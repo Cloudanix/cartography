@@ -134,8 +134,20 @@ def listener_auth_facts(listener: Dict) -> Dict:
     }
 
 
+def listener_certificate_arns(listener: Dict) -> Optional[List[str]]:
+    """
+    ARNs of the certificates describe_listeners returns for an HTTPS / TLS listener (its default
+    certificate). None for a listener without one, so the property is left unset.
+    """
+    arns = sorted(c['CertificateArn'] for c in listener.get('Certificates') or [] if c.get('CertificateArn'))
+    return arns or None
+
+
 def transform_listeners(listeners: List[Dict]) -> List[Dict]:
-    return [{**listener, **listener_auth_facts(listener)} for listener in listeners]
+    return [
+        {**listener, **listener_auth_facts(listener), 'certificate_arns': listener_certificate_arns(listener)}
+        for listener in listeners
+    ]
 
 
 @timeit
@@ -299,6 +311,7 @@ def _load_lb_v2_listener_rows(
         l.targetgrouparn = data.TargetGroupArn
         SET l.lastupdated = $update_tag,
         l.ssl_policy = data.SslPolicy,
+        l.certificate_arns = data.certificate_arns,
         l.all_paths_authenticated = data.all_paths_authenticated,
         l.auth_action_types = data.auth_action_types,
         l.arn = data.ListenerArn,
