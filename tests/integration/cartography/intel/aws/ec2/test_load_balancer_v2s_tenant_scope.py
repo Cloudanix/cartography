@@ -66,3 +66,36 @@ def test_load_balancer_links_stay_in_the_workspace(neo4j_session):
         id=OTHER_LB,
     ).single()
     assert other_lb['out'] == 0
+
+
+def test_listeners_store_their_certificate_arns(neo4j_session):
+    account = 'lb2-certs'
+    certificate_arn = 'arn:aws:acm:us-east-1:lb2-certs:certificate/one'
+    create_test_org_account(neo4j_session, 'lb2-ws-certs', 'lb2-org-certs', account)
+    lb = {
+        'LoadBalancerArn': 'arn:aws:elasticloadbalancing:us-east-1:lb2-certs:loadbalancer/app/certs/abc',
+        'DNSName': 'certs-alb.us-east-1.elb.amazonaws.com', 'LoadBalancerName': 'certs', 'CreatedTime': 'd',
+        'region': REGION, 'AvailabilityZones': [], 'SecurityGroups': [], 'TargetGroups': [],
+        'Listeners': [
+            {
+                'ListenerArn': 'arn:listener/certs-https', 'Port': 443, 'Protocol': 'HTTPS',
+                'SslPolicy': 'ELBSecurityPolicy-TLS13-1-2-2021-06',
+                'Certificates': [{'CertificateArn': certificate_arn}],
+            },
+            {'ListenerArn': 'arn:listener/certs-http', 'Port': 80, 'Protocol': 'HTTP'},
+        ],
+    }
+
+    load_balancer_v2s.load_load_balancer_v2s(neo4j_session, [lb], account, TAG, REGION, 'lb2-ws-certs')
+
+    rows = neo4j_session.run(
+        """
+        MATCH (:AWSAccount{id: $account})-[:RESOURCE]->(:LoadBalancerV2)-[:ELBV2_LISTENER]->(l:ELBV2Listener)
+        RETURN l.id AS id, l.certificate_arns AS arns
+        """,
+        account=account,
+    )
+    assert {r['id']: r['arns'] for r in rows} == {
+        'arn:listener/certs-https': [certificate_arn],
+        'arn:listener/certs-http': None,
+    }

@@ -120,6 +120,9 @@ class TestLoadLoadBalancerV2s:
         assert len(listener_call.kwargs["DictList"]) == 2
         # listeners have no console page; they reuse their load balancer's link
         assert "l.consolelink = elbv2.consolelink" in listener_call.args[1]
+        assert "l.certificate_arns = data.certificate_arns" in listener_call.args[1]
+        # an HTTPS listener with no certificate in the response stores none
+        assert listener_call.kwargs["DictList"][0]["listeners"][0]["certificate_arns"] is None
         # non-instance target groups are skipped, exactly as before
         instance_rows = instance_call.kwargs["DictList"]
         assert len(instance_rows) == 4
@@ -141,3 +144,34 @@ class TestLoadLoadBalancerV2s:
         session = MagicMock()
         load_balancer_v2s.load_load_balancer_v2s(session, [], TEST_ACCOUNT_ID, TEST_UPDATE_TAG, "us-east-1", "ws")
         session.execute_write.assert_not_called()
+
+
+class TestListenerCertificateArns:
+    def test_https_listener_keeps_its_certificate_arns_sorted(self):
+        listener = {
+            "ListenerArn": "arn:listener/1", "Protocol": "HTTPS",
+            "Certificates": [
+                {"CertificateArn": "arn:aws:acm:us-east-1:1234:certificate/b"},
+                {"CertificateArn": "arn:aws:acm:us-east-1:1234:certificate/a"},
+            ],
+        }
+
+        assert load_balancer_v2s.listener_certificate_arns(listener) == [
+            "arn:aws:acm:us-east-1:1234:certificate/a", "arn:aws:acm:us-east-1:1234:certificate/b",
+        ]
+
+    def test_listener_without_a_certificate_has_none(self):
+        assert load_balancer_v2s.listener_certificate_arns({"Protocol": "HTTP"}) is None
+        assert load_balancer_v2s.listener_certificate_arns({"Protocol": "HTTPS", "Certificates": []}) is None
+        assert load_balancer_v2s.listener_certificate_arns({"Certificates": [{"IsDefault": True}]}) is None
+
+    def test_transform_listeners_adds_the_arns_and_keeps_the_listener(self):
+        listener = {
+            "ListenerArn": "arn:listener/1", "Protocol": "TLS", "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06",
+            "Certificates": [{"CertificateArn": "arn:aws:acm:us-east-1:1234:certificate/a"}],
+        }
+
+        (row,) = load_balancer_v2s.transform_listeners([listener])
+
+        assert row["certificate_arns"] == ["arn:aws:acm:us-east-1:1234:certificate/a"]
+        assert row["SslPolicy"] == "ELBSecurityPolicy-TLS13-1-2-2021-06"

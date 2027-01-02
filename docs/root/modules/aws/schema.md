@@ -1032,6 +1032,7 @@ Representation of an AWS [EC2 Key Pair](https://docs.aws.amazon.com/AWSEC2/lates
 | lastupdated |  Timestamp of the last time the node was updated |
 | keyname | The name of the key pair |
 | keyfingerprint | The fingerprint of the public key |
+| keytype | The type of key pair: `rsa` or `ed25519`. Unset when the API does not return it. |
 | region| The AWS region |
 | **arn** | AWS-unique identifier for this object |
 | id | same as `arn` |
@@ -1474,6 +1475,9 @@ Representation of an AWS [ElasticSearch Domain](https://docs.aws.amazon.com/elas
 | elasticsearch\_cluster\_config\_dedicatedmastertype | Amazon ES instance type of the dedicated master nodes in the cluster.|
 | domainid | Unique identifier for an Amazon ES domain. |
 | encryption\_at\_rest\_options\_enabled | Specify true to enable encryption at rest. |
+| node\_to\_node\_encryption\_options\_enabled | Whether traffic between the domain's nodes is encrypted. |
+| domain\_endpoint\_options\_enforce\_https | Whether the domain endpoint accepts HTTPS only. |
+| domain\_endpoint\_options\_tls\_security\_policy | The TLS security policy of the domain endpoint, for example `Policy-Min-TLS-1-2-PFS-2023-10`. |
 | deleted | Status of the deletion of an Amazon ES domain. True if deletion of the domain is complete. False if domain deletion is still in progress. |
 | access\_policies | The domain's resource-based access policy, as JSON text. |
 | advanced\_security\_options\_enabled | Whether fine-grained access control is on. An open access policy is normal with it, so read the two together. |
@@ -1634,6 +1638,7 @@ Representation of an AWS Elastic Load Balancer V2 [Listener](https://docs.aws.am
 | protocol | The protocol of this endpoint - One of `'HTTP''HTTPS''TCP''TLS''UDP''TCP_UDP'` |
 | port | The port of this endpoint |
 | ssl\_policy | Only set for HTTPS or TLS listener. The security policy that defines which protocols and ciphers are supported. |
+| certificate\_arns | Only set for HTTPS or TLS listener. Sorted list of the ARNs of the certificates DescribeListeners returns for the listener (its default certificate). |
 | targetgrouparn | The ARN of the Target Group, if the Action type is `forward`. |
 
 
@@ -2426,6 +2431,13 @@ Representation of an AWS [KMS Key](https://docs.aws.amazon.com/kms/latest/APIRef
 | description |  The description of the key |
 | enabled |  Whether the key is enabled |
 | region | The region where key is created|
+| keyspec | The type of key material, from DescribeKey `KeySpec`, for example `RSA_2048`, `ECC_NIST_P256`, `SYMMETRIC_DEFAULT`, `ML_DSA_65`, `ML_KEM_768`. |
+| keyusage | What the key is used for, for example `SIGN_VERIFY`, `ENCRYPT_DECRYPT`, `KEY_AGREEMENT`. |
+| origin | Where the key material came from, for example `AWS_KMS`, `EXTERNAL`, `AWS_CLOUDHSM`. |
+| signingalgorithms | Sorted list of signing algorithms the key supports. Set only on `SIGN_VERIFY` keys. |
+| encryptionalgorithms | Sorted list of encryption algorithms the key supports. Set only on `ENCRYPT_DECRYPT` keys. |
+| keyagreementalgorithms | Sorted list of key agreement algorithms the key supports. Set only on `KEY_AGREEMENT` keys. |
+| encapsulationalgorithms | Sorted list of key encapsulation algorithms the key supports. Set only on `ENCAPSULATE_DECAPSULATE` keys. |
 | anonymous\_actions |  List of anonymous internet accessible actions that may be run on the key. |
 | anonymous\_access | True if this key has a policy applied to it that allows anonymous access or if it is open to the internet. |
 

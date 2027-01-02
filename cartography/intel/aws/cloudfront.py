@@ -36,6 +36,25 @@ def get_cloudfront_distributions(boto3_session: boto3.session.Session) -> List[D
         return distributions
 
 
+def origin_tls_facts(origins: List[Dict]) -> Dict:
+    """
+    How CloudFront connects to the distribution's custom origins. S3 origins have no
+    CustomOriginConfig and are left out. Each list is the sorted set over all custom origins,
+    None when the distribution has none.
+    """
+    custom_configs = [origin['CustomOriginConfig'] for origin in origins if origin.get('CustomOriginConfig')]
+    policies = {config['OriginProtocolPolicy'] for config in custom_configs if config.get('OriginProtocolPolicy')}
+    protocols = {
+        protocol
+        for config in custom_configs
+        for protocol in (config.get('OriginSslProtocols') or {}).get('Items') or []
+    }
+    return {
+        'originProtocolPolicies': sorted(policies) or None,
+        'originSslProtocols': sorted(protocols) or None,
+    }
+
+
 @timeit
 def transform_distribution(dists: List[Dict]) -> List[Dict]:
     distributions = []
@@ -50,6 +69,7 @@ def transform_distribution(dists: List[Dict]) -> List[Dict]:
                 bucket_names.append(bucket_name)
 
         distribution['s3BucketNames'] = bucket_names
+        distribution.update(origin_tls_facts(bucket_items))
         distribution['region'] = 'global'
         distribution['arn'] = distribution['ARN']
         distribution['consolelink'] = aws_console_link.get_console_link(arn=distribution['arn'])
@@ -87,6 +107,10 @@ def _load_cloudfront_distributions_tx(
         distribution.price_class = record.PriceClass,
         distribution.enabled = record.Enabled,
         distribution.viewer_protocol_policy = record.DefaultCacheBehavior.ViewerProtocolPolicy,
+        distribution.viewer_minimum_protocol_version = record.ViewerCertificate.MinimumProtocolVersion,
+        distribution.viewer_ssl_support_method = record.ViewerCertificate.SSLSupportMethod,
+        distribution.origin_protocol_policies = record.originProtocolPolicies,
+        distribution.origin_ssl_protocols = record.originSslProtocols,
         distribution.web_acl_id = record.WebACLId,
         distribution.is_ipv6_enabled = record.IsIPV6Enabled,
         distribution.http_version = record.HttpVersion,

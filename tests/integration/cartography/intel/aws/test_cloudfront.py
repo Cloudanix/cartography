@@ -76,6 +76,37 @@ def test_cloudfront_exposure_marks_enabled_distributions_public(neo4j_session):
     assert _exposed_distributions(neo4j_session, '222222222222') == {}
 
 
+def test_load_cloudfront_distributions_stores_the_tls_settings(neo4j_session):
+    create_test_org_account(neo4j_session, 'ws-cf-tls', 'o-cf-tls', '333333333333')
+    with_tls = {
+        **_distribution('cf-tls', True, 'https-only'),
+        'ARN': 'arn:aws:cloudfront::333333333333:distribution/cf-tls',
+        'ViewerCertificate': {'MinimumProtocolVersion': 'TLSv1.2_2021', 'SSLSupportMethod': 'sni-only'},
+        'originProtocolPolicies': ['https-only'],
+        'originSslProtocols': ['TLSv1.2'],
+    }
+    without = {
+        **_distribution('cf-no-tls', True, 'allow-all'),
+        'ARN': 'arn:aws:cloudfront::333333333333:distribution/cf-no-tls',
+        'originProtocolPolicies': None,
+        'originSslProtocols': None,
+    }
+
+    load_cloudfront_distributions(neo4j_session, [with_tls, without], '333333333333', TEST_UPDATE_TAG, 'ws-cf-tls')
+
+    rows = neo4j_session.run(
+        """
+        MATCH (:AWSAccount{id: '333333333333'})-[:RESOURCE]->(d:AWSCloudfrontDistribution)
+        RETURN d.name AS name, d.viewer_minimum_protocol_version AS version, d.viewer_ssl_support_method AS method,
+            d.origin_protocol_policies AS policies, d.origin_ssl_protocols AS protocols
+        """,
+    )
+    assert {r['name']: (r['version'], r['method'], r['policies'], r['protocols']) for r in rows} == {
+        'cf-tls': ('TLSv1.2_2021', 'sni-only', ['https-only'], ['TLSv1.2']),
+        'cf-no-tls': (None, None, None, None),
+    }
+
+
 def _ensure_local_neo4j_has_test_cloudfront_distributions_data(neo4j_session):
     cartography.intel.aws.cloudfront.load_cloudfront_distributions(
         neo4j_session,

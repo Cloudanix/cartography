@@ -52,3 +52,32 @@ def test_load_es_domains_stores_the_policy_and_login_settings(neo4j_session):
     assert {(r['id'], r['policy'], r['login'], r['anonymous']) for r in rows} == {
         ('esx-login', policy, True, False), ('esx-unknown', None, None, None),
     }
+
+
+def test_load_es_domains_stores_the_tls_settings(neo4j_session):
+    neo4j_session.run("MERGE (:AWSAccount{id: '777777777774'})")
+
+    cartography.intel.aws.elasticsearch._load_es_domains(
+        neo4j_session,
+        [
+            {
+                'DomainId': 'est-tls', 'ServiceSoftwareOptions': {},
+                'DomainEndpointOptions': {'EnforceHTTPS': True, 'TLSSecurityPolicy': 'Policy-Min-TLS-1-2-PFS-2023-10'},
+                'NodeToNodeEncryptionOptions': {'Enabled': False},
+            },
+            {'DomainId': 'est-unknown', 'ServiceSoftwareOptions': {}},
+        ],
+        '777777777774',
+        TEST_UPDATE_TAG,
+        'ws-est',
+    )
+
+    rows = neo4j_session.run(
+        "MATCH (es:ESDomain) WHERE es.id STARTS WITH 'est-' RETURN es.id AS id, "
+        "es.domain_endpoint_options_enforce_https AS https, "
+        "es.domain_endpoint_options_tls_security_policy AS policy, "
+        "es.node_to_node_encryption_options_enabled AS node_to_node",
+    )
+    assert {(r['id'], r['https'], r['policy'], r['node_to_node']) for r in rows} == {
+        ('est-tls', True, 'Policy-Min-TLS-1-2-PFS-2023-10', False), ('est-unknown', None, None, None),
+    }

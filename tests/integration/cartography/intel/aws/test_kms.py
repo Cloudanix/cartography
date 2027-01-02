@@ -195,3 +195,30 @@ def test_load_kms_key_grants_relationships(neo4j_session):
     }
 
     assert actual == expected
+
+
+def test_load_kms_keys_stores_the_key_type_and_algorithms(neo4j_session):
+    sign = {
+        'KeyId': 'kx-sign', 'Arn': 'arn:aws:kms:eu-west-1:000000000000:key/kx-sign', 'CreationDate': '2019-01-01',
+        'KeySpec': 'ML_DSA_65', 'KeyUsage': 'SIGN_VERIFY', 'Origin': 'AWS_KMS',
+        'SigningAlgorithms': ['ML_DSA_SHAKE_256'],
+    }
+    kem = {
+        'KeyId': 'kx-kem', 'Arn': 'arn:aws:kms:eu-west-1:000000000000:key/kx-kem', 'CreationDate': '2019-01-01',
+        'KeySpec': 'ML_KEM_768', 'KeyUsage': 'ENCAPSULATE_DECAPSULATE', 'Origin': 'AWS_KMS',
+        'EncapsulationAlgorithms': ['ML_KEM'],
+    }
+    bare = {'KeyId': 'kx-bare', 'Arn': 'arn:aws:kms:eu-west-1:000000000000:key/kx-bare', 'CreationDate': '2019-01-01'}
+
+    cartography.intel.aws.kms.load_kms_keys(neo4j_session, [sign, kem, bare], TEST_ACCOUNT_ID, TEST_UPDATE_TAG)
+
+    rows = neo4j_session.run(
+        "MATCH (k:KMSKey) WHERE k.id STARTS WITH 'kx-' RETURN k.id AS id, k.keyspec AS spec, k.keyusage AS usage, "
+        "k.origin AS origin, k.signingalgorithms AS signing, k.encryptionalgorithms AS encryption, "
+        "k.keyagreementalgorithms AS agreement, k.encapsulationalgorithms AS encapsulation",
+    )
+    assert {r['id']: tuple(r.values())[1:] for r in rows} == {
+        'kx-sign': ('ML_DSA_65', 'SIGN_VERIFY', 'AWS_KMS', ['ML_DSA_SHAKE_256'], None, None, None),
+        'kx-kem': ('ML_KEM_768', 'ENCAPSULATE_DECAPSULATE', 'AWS_KMS', None, None, None, ['ML_KEM']),
+        'kx-bare': (None, None, None, None, None, None, None),
+    }
